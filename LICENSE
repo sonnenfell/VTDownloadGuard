@@ -1,164 +1,187 @@
-VTDownloadGuard License
+VTDownloadGuard Free Public-Attribution License 1.0
 
-Required Notice: Copyright (c) 2026 Sunfur (https://github.com/sonnenfell/VTDownloadGuard)
-
-Summary and Commercial License Option
-
-VTDownloadGuard (from v1.2.5 onward) is dual-licensed:
-
-1. Free Noncommercial, Personal, Educational, and Non-Profit Use:
-   VTDownloadGuard is free to use, study, modify, and share for private
-   personal use, student and educational use, and non-profit or charitable
-   organization use under the terms of the PolyForm Noncommercial License 1.0.0
-   reproduced in full below.
-
-2. Paid Commercial License (Professional / Business Use):
-   Any commercial or professional use (including use by businesses,
-   freelancers, contractors, or commercial organizations, or use in connection
-   with paid services or commercial operations) requires a paid Commercial
-   License.
-
-   - Price: 10 EUR one-time payment per machine / installation
-   - Term: Lifetime license covering all future VTDownloadGuard updates on
-     that machine / installation
-   - Enforcement: Honor-system licensing (no DRM or license keys required)
-
-   To purchase or inquire about a Commercial License, visit:
-   https://github.com/sonnenfell/VTDownloadGuard
-
-Note: Releases up to v1.2.4 were published under the MIT License; this dual
-license applies prospectively starting with v1.2.5.
+Copyright (c) 2026 Sunfur (https://github.com/sonnenfell/VTDownloadGuard)
 
 ========================================================================
+Plain-Language Summary (for convenience; the binding terms follow below)
+========================================================================
 
-# PolyForm Noncommercial License 1.0.0
+- Free to Use: VTDownloadGuard is completely free to use for everyone,
+  including personal, educational, non-profit, and commercial or
+  professional use. No payment or paid license is required.
+- Commercial / Professional Public Disclosure: If you use VTDownloadGuard
+  (or any derivative of it) commercially or professionally, you must
+  publicly disclose that you use it, crediting VTDownloadGuard by Sunfur
+  with a link to https://github.com/sonnenfell/VTDownloadGuard.
+- No Rebranding (All Cases): You may never rebrand VTDownloadGuard as
+  your own work, pass it off as your own creation, or remove copyright,
+  author, or origin notices.
+- Derivatives Must Disclose & Keep These Same Terms: Any derivative work
+  must prominently state that it is derived from VTDownloadGuard by
+  Sunfur (with a link to the repository) and must require these same
+  terms (free use, commercial public disclosure, no rebranding, and
+  derivative disclosure / share-alike preservation) in its own license.
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+========================================================================
+License Terms
+========================================================================
 
-## Acceptance
+1. Definitions
 
-In order to get any license under these terms, you must agree
-to them as both strict obligations and conditions to all
-your licenses.
+   "Licensor" means Sunfur (https://github.com/sonnenfell/VTDownloadGuard).
 
-## Copyright License
+   "Software" means VTDownloadGuard, including its source code, compiled
+   binaries, installers, documentation, icons, and related assets made
+   available under this License.
 
-The licensor grants you a copyright license for the
-software to do everything you might do with the software
-that would otherwise infringe the licensor's copyright
-in it for any permitted purpose.  However, you may
-only distribute the software according to [Distribution
-License](#distribution-license) and make changes or new works
-based on the software according to [Changes and New Works
-License](#changes-and-new-works-license).
+   "You" (or "Your") means any individual, company, organization, or
+   legal entity exercising rights under this License.
 
-## Distribution License
+   "Commercial or Professional Use" means any use of the Software or a
+   Derivative Work by a for-profit business, company, sole proprietor,
+   freelancer, contractor, agency, or commercial organization, or any
+   use in connection with commercial operations, business workflows,
+   client work, or paid products or services, whether internal or
+   external. Purely private personal use, student or academic study, and
+   non-profit or charitable use are not Commercial or Professional Use.
 
-The licensor grants you an additional copyright license
-to distribute copies of the software.  Your license
-to distribute covers distributing the software with
-changes and new works permitted by [Changes and New Works
-License](#changes-and-new-works-license).
+   "Derivative Work" means any modification, fork, adaptation, port,
+   translation, or other work based upon or incorporating a substantial
+   portion of the Software or its source code.
 
-## Notices
+   "Attribution Notice" means the following credit:
+   VTDownloadGuard by Sunfur (https://github.com/sonnenfell/VTDownloadGuard)
 
-You must ensure that anyone who gets a copy of any part of
-the software from you also gets a copy of these terms or the
-URL for them above, as well as copies of any plain-text lines
-beginning with `Required Notice:` that the licensor provided
-with the software.  For example:
+2. Free Grant of Rights
 
-> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+   Subject to Your full compliance with all conditions of this License,
+   Licensor grants You a worldwide, royalty-free, non-exclusive,
+   perpetual (subject to Section 7) copyright and patent license to use,
+   run, copy, study, modify, create Derivative Works of, and redistribute
+   the Software completely free of charge, for both noncommercial and
+   Commercial or Professional Use.
 
-## Changes and New Works License
+3. Mandatory Public Disclosure for Commercial or Professional Use
 
-The licensor grants you an additional copyright license to
-make changes and new works based on the software for any
-permitted purpose.
+   If You use the Software or any Derivative Work for Commercial or
+   Professional Use, You must publicly disclose that You use it:
 
-## Patent License
+   (a) Public Accessibility: The disclosure must be publicly accessible
+       without requiring a login, account, or paywall. Acceptable
+       locations include Your organization's public website (such as an
+       About, Credits, Acknowledgments, Security, Tools, or Open-Source
+       / Third-Party Notices page), or—if You do not maintain a public
+       website—Your primary public professional profile, public code
+       repository, or publicly distributed product documentation or
+       acknowledgments.
 
-The licensor grants you a patent license for the software that
-covers patent claims the licensor can license, or becomes able
-to license, that you would infringe by using the software.
+   (b) Required Content: The disclosure must clearly state that You use
+       VTDownloadGuard (or a derivative of VTDownloadGuard) and include
+       the full Attribution Notice:
+       VTDownloadGuard by Sunfur (https://github.com/sonnenfell/VTDownloadGuard)
 
-## Noncommercial Purposes
+   (c) Timing and Duration: The public disclosure must be published
+       within thirty (30) days of starting Commercial or Professional
+       Use and must remain publicly visible for as long as such use
+       continues.
 
-Any noncommercial purpose is a permitted purpose.
+4. Strict Prohibition on Rebranding and Misrepresentation (All Cases)
 
-## Personal Uses
+   In all cases—whether commercial or noncommercial, modified or
+   unmodified:
 
-Personal use for research, experiment, and testing for
-the benefit of public knowledge, personal study, private
-entertainment, hobby projects, amateur pursuits, or religious
-observance, without any anticipated commercial application,
-is use for a permitted purpose.
+   (a) No Rebranding: You may not rebrand the Software as Your own
+       original work, nor present or pass off the Software (or any copy
+       or Derivative Work) as having been created solely by You or any
+       third party.
 
-## Noncommercial Organizations
+   (b) No Cosmetic Repackaging: Redistributing the Software unmodified,
+       or with only cosmetic or branding changes (such as changing the
+       name, title, logo, icon, publisher metadata, or color scheme),
+       under a different product or brand name is strictly prohibited.
 
-Use by any charitable organization, educational institution,
-public research organization, public safety or health
-organization, environmental protection organization,
-or government institution is use for a permitted purpose
-regardless of the source of funding or obligations resulting
-from the funding.
+   (c) Preservation of Attribution: You may not remove, hide, obscure,
+       or alter any copyright notice, license text, author credit
+       (Sunfur), or origin attribution (VTDownloadGuard and
+       https://github.com/sonnenfell/VTDownloadGuard) in the source code,
+       documentation, installer, or user interface.
 
-## Fair Use
+   (d) Distinct Naming for Substantial Derivatives: If You create a
+       genuine Derivative Work containing substantial original
+       functional changes, You may give Your Derivative Work its own
+       distinct name to avoid confusion with the official release,
+       provided You do not misrepresent it as an independent original
+       creation and You strictly comply with Section 5.
 
-You may have "fair use" rights for the software under the
-law. These terms do not limit them.
+   (e) No Implied Endorsement: You may not use the names VTDownloadGuard
+       or Sunfur to imply endorsement, sponsorship, or official
+       affiliation by Licensor without prior written permission.
 
-## No Other Rights
+5. Derivative Works: Mandatory Derivation Disclosure and Share-Alike
+   Clause Preservation
 
-These terms do not allow you to sublicense or transfer any of
-your licenses to anyone else, or prevent the licensor from
-granting licenses to anyone else.  These terms do not imply
-any other licenses.
+   If You create, publish, or distribute any Derivative Work, You must:
 
-## Patent Defense
+   (a) Prominent Derivation Disclosure: Clearly and prominently disclose
+       that the Derivative Work is derived from VTDownloadGuard by
+       Sunfur, including the Attribution Notice
+       (VTDownloadGuard by Sunfur -
+       https://github.com/sonnenfell/VTDownloadGuard), in all of the
+       following places where applicable:
+       (i)   the project's primary README, website, and download page;
+       (ii)  the LICENSE and legal/notice files; and
+       (iii) any user-facing About, Settings, Legal, or installer
+             license screen.
 
-If you make any written claim that the software infringes or
-contributes to infringement of any patent, your patent license
-for the software granted under these terms ends immediately. If
-your company makes such a claim, your patent license ends
-immediately for work on behalf of your company.
+   (b) Notice of Modifications: Clearly state that You have modified the
+       Software so that users do not confuse Your Derivative Work with
+       the official VTDownloadGuard release.
 
-## Violations
+   (c) Same-Terms / Share-Alike Preservation: License the entire
+       Derivative Work under this same License, or under license terms
+       that incorporate and enforce Sections 3, 4, 5, 6, 7, and 8 of
+       this License in full, without weakening, contradicting, or
+       allowing downstream recipients to remove them. Every downstream
+       commercial or professional user and every further derivative work
+       must remain bound by the Commercial or Professional Use public
+       disclosure requirement, the prohibition on rebranding, the
+       derivation disclosure requirement, and this share-alike
+       preservation clause.
 
-The first time you are notified in writing that you have
-violated any of these terms, or done anything with the software
-not covered by your licenses, your licenses can nonetheless
-continue if you come into full compliance with these terms,
-and take practical steps to correct past violations, within
-32 days of receiving notice.  Otherwise, all your licenses
-end immediately.
+6. Notice Preservation on Redistribution
 
-## No Liability
+   Any redistribution of the Software or a Derivative Work, in source
+   code or binary form, must include a complete, unmodified copy of this
+   LICENSE file and retain the copyright and Attribution Notice.
 
-***As far as the law allows, the software comes as is, without
-any warranty or condition, and the licensor will not be liable
-to you for any damages arising out of these terms or the use
-or nature of the software, under any kind of legal claim.***
+7. Termination and Cure Period
 
-## Definitions
+   All rights granted to You under this License terminate automatically
+   if You breach any of its conditions. For a first-time, non-willful
+   violation, Your license is reinstated if You come into full
+   compliance within thirty (30) days of receiving written notice of the
+   violation. Repeated or willful violations (including deliberate
+   rebranding or intentional removal of required notices) permanently
+   terminate Your rights under this License unless reinstated in writing
+   by Licensor.
 
-The **licensor** is the individual or entity offering these
-terms, and the **software** is the software the licensor makes
-available under these terms.
+8. Disclaimer of Warranty and Limitation of Liability
 
-**You** refers to the individual or entity agreeing to these
-terms.
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE LICENSOR OR COPYRIGHT HOLDERS
+   BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
 
-**Your company** is any legal entity, sole proprietorship,
-or other kind of organization that you work for, plus all
-organizations that have control over, are under the control of,
-or are under common control with that organization.  **Control**
-means ownership of substantially all the assets of an entity,
-or the power to direct its management and policies by vote,
-contract, or otherwise.  Control can be direct or indirect.
+9. Severability and Version History Note
 
-**Your licenses** are all the licenses granted to you for the
-software under these terms.
+   If any provision of this License is held to be invalid or
+   unenforceable under applicable law, the remaining provisions shall
+   remain in full force and effect.
 
-**Use** means anything you do with the software requiring one
-of your licenses.
+   Note: Releases up to v1.2.4 were published under the MIT License.
+   This License applies prospectively to VTDownloadGuard and supersedes
+   the earlier commercial-fee dual license.

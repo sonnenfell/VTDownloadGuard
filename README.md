@@ -80,8 +80,10 @@ dotnet run --project tests/VTDownloadGuard.Tests/VTDownloadGuard.Tests.csproj -c
 
 ## License
 
-VTDownloadGuard (from `v1.2.5` onward) is free for personal use, students and educational institutions, and non-profit or charitable organizations under the **PolyForm Noncommercial License 1.0.0**.
+VTDownloadGuard is completely **free to use** for everyone (personal, educational, non-profit, and commercial/professional use) under the **VTDownloadGuard Free Public-Attribution License 1.0**, with the following key conditions:
 
-Professional, business, freelance, or commercial organization use requires a **10 EUR** one-time lifetime Commercial License per machine / installation (honor-system licensing with no DRM or license keys). To purchase or inquire about a Commercial License, visit `https://github.com/sonnenfell/VTDownloadGuard`.
+- **Commercial / Professional Public Disclosure**: Businesses, freelancers, contractors, and commercial organizations using VTDownloadGuard must publicly disclose that they use it, crediting **VTDownloadGuard by Sunfur** (`https://github.com/sonnenfell/VTDownloadGuard`).
+- **No Rebranding**: Rebranding or passing off VTDownloadGuard as your own work, or removing attribution/copyright notices, is strictly prohibited in all cases.
+- **Derivatives & Share-Alike Clauses**: Any derivative work must prominently disclose that it is derived from VTDownloadGuard by Sunfur and must preserve these exact same clauses in its own license.
 
 See [LICENSE](LICENSE) for full terms.
