@@ -236,7 +236,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             _lastUnsafeRecord = record;
             _lastBalloonKind = BalloonKind.UnsafeAlert;
 
-            string firstThreat = record.DetectionNames.Count > 0 ? $"\n{record.DetectionNames[0]}" : string.Empty;
+            string tagSummary = DetectionClassifier.FormatTagsSummary(record.DetectionTags, maxTags: 3);
+            string firstThreat = !string.IsNullOrWhiteSpace(tagSummary)
+                ? $"\n{tagSummary}"
+                : record.DetectionNames.Count > 0 ? $"\n{record.DetectionNames[0]}" : string.Empty;
             string sourceInfo = string.IsNullOrWhiteSpace(record.SourceService) ? "VirusTotal" : record.SourceService;
             string body = $"{record.FileName}\n{record.MaliciousCount}/{record.TotalEngines} engines flagged this file ({sourceInfo}).{firstThreat}\nClick to open report.";
             _notifyIcon.ShowBalloonTip(10000, "Potentially Unsafe Program Detected", body, ToolTipIcon.Warning);

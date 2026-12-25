@@ -281,6 +281,7 @@ public sealed class SettingsStore
             : NormalizeExtensions(settings.ArchiveExtensions);
 
         settings.MaliciousThreshold = Math.Clamp(settings.MaliciousThreshold, 1, 20);
+        settings.DetectionIgnore ??= new DetectionIgnoreSettings();
         settings.MaxRequestsPerMinute = Math.Clamp(settings.MaxRequestsPerMinute, 1, 1000);
         settings.MaxUploadSizeMb = Math.Clamp(settings.MaxUploadSizeMb, 1, 650);
         settings.MaxHashSizeMb = Math.Clamp(settings.MaxHashSizeMb, 0, 50000);

@@ -175,6 +175,70 @@ public sealed record DailyUsageSnapshot(
     int DailyMalwareBazaarHits,
     DateOnly QuotaDateUtc);
 
+public sealed class DetectionIgnoreSettings
+{
+    public bool IgnorePua { get; set; }
+    public bool IgnoreAdware { get; set; }
+    public bool IgnoreRiskware { get; set; }
+    public bool IgnoreNotAVirus { get; set; }
+    public bool IgnoreHackTool { get; set; }
+    public bool IgnoreGrayware { get; set; }
+
+    public bool AnyEnabled =>
+        IgnorePua || IgnoreAdware || IgnoreRiskware || IgnoreNotAVirus || IgnoreHackTool || IgnoreGrayware;
+
+    public int EnabledCount =>
+        (IgnorePua ? 1 : 0)
+        + (IgnoreAdware ? 1 : 0)
+        + (IgnoreRiskware ? 1 : 0)
+        + (IgnoreNotAVirus ? 1 : 0)
+        + (IgnoreHackTool ? 1 : 0)
+        + (IgnoreGrayware ? 1 : 0);
+
+    public DetectionIgnoreSettings Clone() => new()
+    {
+        IgnorePua = IgnorePua,
+        IgnoreAdware = IgnoreAdware,
+        IgnoreRiskware = IgnoreRiskware,
+        IgnoreNotAVirus = IgnoreNotAVirus,
+        IgnoreHackTool = IgnoreHackTool,
+        IgnoreGrayware = IgnoreGrayware
+    };
+
+    public List<string> GetEnabledLabels()
+    {
+        var list = new List<string>();
+        if (IgnorePua) list.Add("PUA / PUP");
+        if (IgnoreAdware) list.Add("Adware");
+        if (IgnoreRiskware) list.Add("Riskware");
+        if (IgnoreNotAVirus) list.Add("Not-a-virus");
+        if (IgnoreHackTool) list.Add("HackTool");
+        if (IgnoreGrayware) list.Add("Grayware");
+        return list;
+    }
+}
+
+public sealed class EngineDetection
+{
+    public string Engine { get; set; } = string.Empty;
+    public string Category { get; set; } = "malicious";
+    public string Result { get; set; } = string.Empty;
+}
+
+public sealed class DetectionTagCount
+{
+    public string Tag { get; set; } = string.Empty;
+    public int Count { get; set; }
+}
+
+public sealed record BulkUploadResult(
+    int QueuedCount,
+    int AlreadyQueuedCount,
+    int SkippedMissingCount,
+    int SkippedEmptyCount,
+    int SkippedTooLargeCount,
+    bool MissingApiKey);
+
 public sealed class WatchedDirectory
 {
     public string Path { get; set; } = string.Empty;
@@ -221,6 +285,7 @@ public sealed class AppSettings
     public List<string> UploadExtensions { get; set; } = [.. DefaultUploadExtensions];
     public List<string> ArchiveExtensions { get; set; } = [.. DefaultArchiveExtensions];
     public int MaliciousThreshold { get; set; } = 2;
+    public DetectionIgnoreSettings DetectionIgnore { get; set; } = new();
     public int MaxRequestsPerMinute { get; set; } = 4;
     public int MaxUploadSizeMb { get; set; } = 32;
     public int MaxHashSizeMb { get; set; } = 2048;
@@ -386,6 +451,7 @@ public sealed class AppSettings
             UploadExtensions = [.. DefaultUploadExtensions],
             ArchiveExtensions = [.. DefaultArchiveExtensions],
             MaliciousThreshold = 2,
+            DetectionIgnore = new DetectionIgnoreSettings(),
             MaxRequestsPerMinute = 4,
             MaxUploadSizeMb = 32,
             MaxHashSizeMb = 2048,
@@ -416,6 +482,7 @@ public sealed class AppSettings
             UploadExtensions = [.. UploadExtensions],
             ArchiveExtensions = [.. ArchiveExtensions],
             MaliciousThreshold = MaliciousThreshold,
+            DetectionIgnore = (DetectionIgnore ?? new DetectionIgnoreSettings()).Clone(),
             MaxRequestsPerMinute = MaxRequestsPerMinute,
             MaxUploadSizeMb = MaxUploadSizeMb,
             MaxHashSizeMb = MaxHashSizeMb,
@@ -449,6 +516,7 @@ public sealed class AppSettings
         UploadExtensions = [.. defaults.UploadExtensions];
         ArchiveExtensions = [.. defaults.ArchiveExtensions];
         MaliciousThreshold = defaults.MaliciousThreshold;
+        DetectionIgnore = defaults.DetectionIgnore.Clone();
         MaxRequestsPerMinute = defaults.MaxRequestsPerMinute;
         MaxUploadSizeMb = defaults.MaxUploadSizeMb;
         MaxHashSizeMb = defaults.MaxHashSizeMb;
@@ -473,6 +541,10 @@ public sealed class ScanRecord
     public int SuspiciousCount { get; set; }
     public int TotalEngines { get; set; }
     public List<string> DetectionNames { get; set; } = [];
+    public List<EngineDetection> EngineDetections { get; set; } = [];
+    public List<DetectionTagCount> DetectionTags { get; set; } = [];
+    public int IgnoredCount { get; set; }
+    public List<DetectionTagCount> IgnoredTags { get; set; } = [];
     public string Summary { get; set; } = string.Empty;
     public string VirusTotalUrl { get; set; } = string.Empty;
     public bool FromCache { get; set; }
@@ -497,6 +569,7 @@ public sealed class HashCacheEntry
     public int SuspiciousCount { get; set; }
     public int TotalEngines { get; set; }
     public List<string> DetectionNames { get; set; } = [];
+    public List<EngineDetection> EngineDetections { get; set; } = [];
     public bool WasFoundOnVirusTotal { get; set; }
     public string SourceService { get; set; } = "VirusTotal";
     public string SummaryNote { get; set; } = string.Empty;

@@ -26,8 +26,10 @@ public sealed class SecondaryLookupResult
     public SecondaryLookupOutcome Outcome { get; init; }
     public string ServiceName { get; init; } = string.Empty;
     public int MaliciousCount { get; init; }
+    public int RawMaliciousCount { get; init; }
     public int TotalEngines { get; init; }
     public List<string> DetectionNames { get; init; } = [];
+    public List<EngineDetection> EngineDetections { get; init; } = [];
     public string Summary { get; init; } = string.Empty;
     public string ReportUrl { get; init; } = string.Empty;
 }
@@ -199,7 +201,7 @@ public sealed class SecondaryHashLookupService : IDisposable
         if (settings.EnableMetaDefender && !string.IsNullOrWhiteSpace(mdKey))
         {
             onStage?.Invoke("Checking OPSWAT MetaDefender...");
-            var mdResult = await QueryMetaDefenderAsync(normalizedHash, mdKey, settings.MaliciousThreshold, riskCategory, ct).ConfigureAwait(false);
+            var mdResult = await QueryMetaDefenderAsync(normalizedHash, mdKey, settings.MaliciousThreshold, riskCategory, settings.DetectionIgnore, ct).ConfigureAwait(false);
             if (mdResult.Outcome is SecondaryLookupOutcome.Clean or SecondaryLookupOutcome.LowRisk or SecondaryLookupOutcome.Malicious)
             {
                 _historyStore.RecordSecondaryRequest(MetaDefenderServiceName, savedVtCall: true);
@@ -351,6 +353,7 @@ public sealed class SecondaryHashLookupService : IDisposable
             }
 
             var detections = new List<string>();
+            var engineDetections = new List<EngineDetection>();
             if (doc.RootElement.TryGetProperty("data", out var dataArr) && dataArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (JsonElement item in dataArr.EnumerateArray())
@@ -361,6 +364,12 @@ public sealed class SecondaryHashLookupService : IDisposable
                         if (!string.IsNullOrWhiteSpace(sig))
                         {
                             detections.Add($"MalwareBazaar: {sig}");
+                            engineDetections.Add(new EngineDetection
+                            {
+                                Engine = "MalwareBazaar",
+                                Category = "malicious",
+                                Result = sig
+                            });
                         }
                     }
 
@@ -387,14 +396,26 @@ public sealed class SecondaryHashLookupService : IDisposable
                 detections.Add("MalwareBazaar: Known malware sample");
             }
 
+            if (engineDetections.Count == 0)
+            {
+                engineDetections.Add(new EngineDetection
+                {
+                    Engine = "MalwareBazaar",
+                    Category = "malicious",
+                    Result = "Known malware sample"
+                });
+            }
+
             _lastStatuses[MalwareBazaarServiceName] = "OK (match found)";
             return new SecondaryLookupResult
             {
                 Outcome = SecondaryLookupOutcome.Malicious,
                 ServiceName = MalwareBazaarServiceName,
                 MaliciousCount = 1,
+                RawMaliciousCount = 1,
                 TotalEngines = 1,
                 DetectionNames = detections,
+                EngineDetections = engineDetections,
                 Summary = $"UNSAFE: Matched in MalwareBazaar ({detections[0]})",
                 ReportUrl = $"https://bazaar.abuse.ch/sample/{sha256}/"
             };
@@ -515,6 +536,7 @@ public sealed class SecondaryHashLookupService : IDisposable
         string apiKey,
         int maliciousThreshold,
         FileRiskCategory riskCategory,
+        DetectionIgnoreSettings? ignoreSettings,
         CancellationToken ct)
     {
         try
@@ -567,6 +589,7 @@ public sealed class SecondaryHashLookupService : IDisposable
             int totalAvs = TryReadInt(scanResults, "total_avs", out int avs) ? avs : 0;
 
             var detections = new List<string>();
+            var engineDetections = new List<EngineDetection>();
             if (scanResults.TryGetProperty("scan_details", out var details) && details.ValueKind == JsonValueKind.Object)
             {
                 foreach (JsonProperty engine in details.EnumerateObject())
@@ -586,60 +609,87 @@ public sealed class SecondaryHashLookupService : IDisposable
                             threat = "malicious";
                         }
 
-                        detections.Add($"{engine.Name}: {threat}");
-                        if (detections.Count >= 5)
+                        engineDetections.Add(new EngineDetection
                         {
-                            break;
+                            Engine = engine.Name,
+                            Category = "malicious",
+                            Result = threat
+                        });
+                        if (detections.Count < 5)
+                        {
+                            detections.Add($"{engine.Name}: {threat}");
                         }
                     }
                 }
             }
+
+            DetectionClassificationResult classified = DetectionClassifier.Evaluate(
+                engineDetections,
+                null,
+                totalDetected,
+                0,
+                ignoreSettings);
+            int effectiveDetected = classified.EffectiveMaliciousCount;
 
             string reportUrl = !string.IsNullOrWhiteSpace(dataId)
                 ? $"https://metadefender.opswat.com/results/file/{dataId}/regular/overview"
                 : VirusTotalClient.BuildGuiFileUrl(sha256);
 
             int threshold = Math.Max(1, maliciousThreshold);
-            if (totalDetected >= threshold)
+            if (effectiveDetected >= threshold)
             {
-                _lastStatuses[MetaDefenderServiceName] = $"OK ({totalDetected}/{totalAvs} detected)";
+                _lastStatuses[MetaDefenderServiceName] = $"OK ({effectiveDetected}/{totalAvs} detected)";
                 return new SecondaryLookupResult
                 {
                     Outcome = SecondaryLookupOutcome.Malicious,
                     ServiceName = MetaDefenderServiceName,
-                    MaliciousCount = totalDetected,
+                    MaliciousCount = effectiveDetected,
+                    RawMaliciousCount = totalDetected,
                     TotalEngines = Math.Max(totalAvs, totalDetected),
-                    DetectionNames = detections,
-                    Summary = $"UNSAFE: {totalDetected}/{totalAvs} engines flagged (OPSWAT MetaDefender)",
+                    DetectionNames = classified.ActiveDetectionNames.Count > 0 ? classified.ActiveDetectionNames : detections,
+                    EngineDetections = engineDetections,
+                    Summary = classified.IgnoredCount > 0
+                        ? $"UNSAFE: {effectiveDetected}/{totalAvs} engines flagged ({classified.IgnoredCount} ignored, OPSWAT MetaDefender)"
+                        : $"UNSAFE: {effectiveDetected}/{totalAvs} engines flagged (OPSWAT MetaDefender)",
                     ReportUrl = reportUrl
                 };
             }
 
-            if (totalDetected == 0 && totalAvs >= 10)
+            if (effectiveDetected == 0 && totalAvs >= 10)
             {
-                _lastStatuses[MetaDefenderServiceName] = $"OK (0/{totalAvs} clean)";
+                _lastStatuses[MetaDefenderServiceName] = classified.IgnoredCount > 0
+                    ? $"OK (0/{totalAvs}, {classified.IgnoredCount} ignored)"
+                    : $"OK (0/{totalAvs} clean)";
                 return new SecondaryLookupResult
                 {
                     Outcome = SecondaryLookupOutcome.Clean,
                     ServiceName = MetaDefenderServiceName,
                     MaliciousCount = 0,
+                    RawMaliciousCount = totalDetected,
                     TotalEngines = totalAvs,
-                    Summary = $"Clean: 0/{totalAvs} detections (OPSWAT MetaDefender)",
+                    EngineDetections = engineDetections,
+                    Summary = classified.IgnoredCount > 0
+                        ? $"Clean: 0/{totalAvs} detections ({classified.IgnoredCount} ignored, OPSWAT MetaDefender)"
+                        : $"Clean: 0/{totalAvs} detections (OPSWAT MetaDefender)",
                     ReportUrl = reportUrl
                 };
             }
 
-            if (totalDetected > 0 && riskCategory is FileRiskCategory.Low or FileRiskCategory.Trusted)
+            if (effectiveDetected > 0 && riskCategory is FileRiskCategory.Low or FileRiskCategory.Trusted)
             {
-                _lastStatuses[MetaDefenderServiceName] = $"OK ({totalDetected}/{totalAvs} low risk)";
+                _lastStatuses[MetaDefenderServiceName] = $"OK ({effectiveDetected}/{totalAvs} low risk)";
                 return new SecondaryLookupResult
                 {
                     Outcome = SecondaryLookupOutcome.LowRisk,
                     ServiceName = MetaDefenderServiceName,
-                    MaliciousCount = totalDetected,
+                    MaliciousCount = effectiveDetected,
+                    RawMaliciousCount = totalDetected,
                     TotalEngines = Math.Max(totalAvs, totalDetected),
-                    DetectionNames = detections,
-                    Summary = $"Low risk: {totalDetected}/{totalAvs} detections (OPSWAT MetaDefender)",
+                    DetectionNames = classified.ActiveDetectionNames.Count > 0 ? classified.ActiveDetectionNames : detections,
+                    EngineDetections = engineDetections,
+                    Summary = classified.IgnoredCount > 0
+                        ? $"Low risk: {effectiveDetected}/{totalAvs} detections ({classified.IgnoredCount} ignored, OPSWAT MetaDefender)"
+                        : $"Low risk: {effectiveDetected}/{totalAvs} detections (OPSWAT MetaDefender)",
                     ReportUrl = reportUrl
                 };
             }

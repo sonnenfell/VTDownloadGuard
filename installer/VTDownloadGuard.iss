@@ -1,5 +1,5 @@
 #define MyAppName "VTDownloadGuard"
-#define MyAppVersion "1.2.5"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "VTDownloadGuard"
 #define MyAppExeName "VTDownloadGuard.exe"
 

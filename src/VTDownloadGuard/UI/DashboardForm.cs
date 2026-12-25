@@ -87,6 +87,7 @@ public sealed class DashboardForm : Form
     private readonly ModernButton _openLocationBtn;
     private readonly ModernButton _scanOnVtBtn;
     private readonly ModernButton _uploadSelectedBtn;
+    private readonly ModernButton _uploadAllUnknownBtn;
     private readonly ModernButton _clearHistoryBtn;
     private readonly List<ScanRecord> _displayedRecords = [];
 
@@ -175,6 +176,12 @@ public sealed class DashboardForm : Form
     private readonly Panel _thresholdContainer;
     private readonly ModernThresholdSlider _thresholdSlider;
     private readonly Label _thresholdDescLabel;
+    private readonly ModernButton _ignoreCategoriesToggleBtn;
+    private readonly Label _ignoreCategoriesSummaryLabel;
+    private readonly Panel _ignoreCategoriesPanel;
+    private bool _ignoreCategoriesExpanded;
+    private readonly Dictionary<DetectionIgnoreCategory, CheckBox> _ignoreCategoryCheckBoxes = [];
+    private readonly List<Label> _ignoreCategoryHintLabels = [];
     private readonly NumericUpDown _rateLimitNumeric;
     private readonly NumericUpDown _maxUploadMbNumeric;
     private readonly NumericUpDown _maxHashMbNumeric;
@@ -225,6 +232,10 @@ public sealed class DashboardForm : Form
         _updateService = updateService ?? new UpdateService(paths, logger);
         _requestShutdownForUpdate = requestShutdownForUpdate ?? Close;
         _palette = ThemePalette.Resolve(_engine.CurrentSettings.ThemeMode);
+        _settingsToolTip.AutoPopDelay = 16000;
+        _settingsToolTip.InitialDelay = 250;
+        _settingsToolTip.ReshowDelay = 100;
+        _settingsToolTip.ShowAlways = true;
 
         Text = "VTDownloadGuard";
         Icon = appIcon;
@@ -433,6 +444,7 @@ public sealed class DashboardForm : Form
             _openLocationBtn,
             _scanOnVtBtn,
             _uploadSelectedBtn,
+            _uploadAllUnknownBtn,
             _clearHistoryBtn) = BuildRecentScansTab();
 
         (_tabViews[TabQueued],
@@ -512,6 +524,9 @@ public sealed class DashboardForm : Form
             _thresholdContainer,
             _thresholdSlider,
             _thresholdDescLabel,
+            _ignoreCategoriesToggleBtn,
+            _ignoreCategoriesSummaryLabel,
+            _ignoreCategoriesPanel,
             _rateLimitNumeric,
             _maxUploadMbNumeric,
             _maxHashMbNumeric,
@@ -723,7 +738,7 @@ public sealed class DashboardForm : Form
                 TabRecentScans,
                 () => _historyGrid,
                 "Recent Scans and Results",
-                "Each scanned file displays its local Risk rating, final Verdict, detection count, and the service that answered it. Double-click any row to open the full online report."),
+                "Each scanned file displays its final Verdict, detection count, source, and concise tag summary. Double-click any row to open the full online report."),
             new(
                 TabQueued,
                 () => _queueGrid,
@@ -947,13 +962,14 @@ public sealed class DashboardForm : Form
         ModernButton OpenLocationBtn,
         ModernButton ScanOnVtBtn,
         ModernButton UploadBtn,
+        ModernButton UploadAllUnknownBtn,
         ModernButton ClearBtn) BuildRecentScansTab()
     {
         var view = new SmoothPanel { Dock = DockStyle.Fill };
         var layout = new SmoothTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 118));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var filterPanel = new SmoothPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 8) };
         var searchBox = new TextBox
@@ -989,10 +1005,9 @@ public sealed class DashboardForm : Form
         gridCard.Padding = new Padding(1);
         var grid = new DataGridView { Dock = DockStyle.Fill };
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Time", Width = 135 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "FileName", HeaderText = "File Name", Width = 185 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Risk", HeaderText = "Risk", Width = 122 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "FileName", HeaderText = "File Name", Width = 200 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Verdict", HeaderText = "Verdict", Width = 96 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Detections", HeaderText = "Detections", Width = 88 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Detections", HeaderText = "Detections", Width = 92 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Source", HeaderText = "Source", Width = 140 });
         grid.Columns.Add(new DataGridViewTextBoxColumn
         {
@@ -1014,14 +1029,23 @@ public sealed class DashboardForm : Form
 
         var detailCard = MakeCard();
         detailCard.Dock = DockStyle.Fill;
+        detailCard.AutoSize = true;
+        detailCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         detailCard.Margin = new Padding(0, 10, 0, 0);
         detailCard.Padding = new Padding(12, 10, 12, 8);
 
-        var detailLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        var detailLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 4
+        };
         detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var detailFileLabel = new Label { AutoSize = true, Font = _boldFont, AutoEllipsis = true, Dock = DockStyle.Top };
         var detailShaLabel = new Label { AutoSize = true, Font = _monoFont, AutoEllipsis = true, Dock = DockStyle.Top };
@@ -1030,9 +1054,11 @@ public sealed class DashboardForm : Form
         var actionsPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 0)
+            WrapContents = true,
+            Margin = new Padding(0, 6, 0, 0)
         };
         var openReportBtn = MakeButton("Open Report", ModernButtonVariant.Primary);
         openReportBtn.Enabled = false;
@@ -1050,6 +1076,10 @@ public sealed class DashboardForm : Form
         uploadBtn.Enabled = false;
         uploadBtn.Click += (_, _) => UploadSelectedRecord();
 
+        var uploadAllUnknownBtn = MakeButton("Upload All Unknown", ModernButtonVariant.Secondary);
+        uploadAllUnknownBtn.Enabled = false;
+        uploadAllUnknownBtn.Click += (_, _) => UploadAllUnknownRecords();
+
         var clearBtn = MakeButton("Clear History", ModernButtonVariant.Ghost);
         clearBtn.Click += (_, _) =>
         {
@@ -1061,7 +1091,7 @@ public sealed class DashboardForm : Form
             }
         };
 
-        actionsPanel.Controls.AddRange([openReportBtn, openLocationBtn, scanOnVtBtn, uploadBtn, clearBtn]);
+        actionsPanel.Controls.AddRange([openReportBtn, openLocationBtn, scanOnVtBtn, uploadBtn, uploadAllUnknownBtn, clearBtn]);
         detailLayout.Controls.Add(detailFileLabel, 0, 0);
         detailLayout.Controls.Add(detailShaLabel, 0, 1);
         detailLayout.Controls.Add(detailMetaLabel, 0, 2);
@@ -1071,7 +1101,7 @@ public sealed class DashboardForm : Form
 
         view.Controls.Add(layout);
         return (view, filterPanel, searchBox, verdictFilter, countLabel, grid, detailCard,
-            detailFileLabel, detailShaLabel, detailMetaLabel, openReportBtn, openLocationBtn, scanOnVtBtn, uploadBtn, clearBtn);
+            detailFileLabel, detailShaLabel, detailMetaLabel, openReportBtn, openLocationBtn, scanOnVtBtn, uploadBtn, uploadAllUnknownBtn, clearBtn);
     }
 
     private (
@@ -1451,6 +1481,9 @@ public sealed class DashboardForm : Form
         Panel ThresholdContainer,
         ModernThresholdSlider ThresholdSlider,
         Label ThresholdDescLabel,
+        ModernButton IgnoreCategoriesToggleBtn,
+        Label IgnoreCategoriesSummaryLabel,
+        Panel IgnoreCategoriesPanel,
         NumericUpDown RateLimitNum,
         NumericUpDown MaxUploadNum,
         NumericUpDown MaxHashMbNum,
@@ -1821,6 +1854,106 @@ public sealed class DashboardForm : Form
 
         AddSectionDivider(vtTable, ref vr);
 
+        AddSettingFieldHeader(vtTable, ref vr, "Ignore non-malware detection categories", addTopSpacing: false);
+        var ignoreHeaderRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            Margin = new Padding(0, 2, 0, 2),
+            BackColor = Color.Transparent
+        };
+        var ignoreCategoriesToggleBtn = MakeButton("▸ Configure ignored categories", ModernButtonVariant.Secondary);
+        ignoreCategoriesToggleBtn.Margin = new Padding(0, 0, 10, 0);
+        var ignoreCategoriesSummaryLabel = new Label
+        {
+            AutoSize = true,
+            Font = _smallFont,
+            Margin = new Padding(0, 8, 0, 0),
+            Text = "None ignored (all detections count)"
+        };
+        ignoreHeaderRow.Controls.AddRange([ignoreCategoriesToggleBtn, ignoreCategoriesSummaryLabel]);
+        vtTable.Controls.Add(WrapWithRecommendedStar(
+            ignoreHeaderRow,
+            "None ignored (all detections count)",
+            () => !AnyIgnoreCategoryChecked()), 0, vr++);
+
+        var ignoreCategoriesPanel = new SmoothPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = false,
+            Padding = new Padding(12, 10, 12, 8),
+            Margin = new Padding(0, 4, 0, 6)
+        };
+        var ignoreInner = new SmoothTableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        var ignoreHelperLabel = new Label
+        {
+            Text = "Ignored categories will not trigger Unsafe or Low Risk alerts, and are still shown in Recent Scans. Hover any option for details.",
+            AutoSize = true,
+            MaximumSize = new Size(640, 0),
+            Font = _smallFont,
+            Margin = new Padding(0, 0, 0, 8),
+            Tag = "muted"
+        };
+        _wrappingSettingsLabels.Add(ignoreHelperLabel);
+        _ignoreCategoryHintLabels.Add(ignoreHelperLabel);
+        ignoreInner.Controls.Add(ignoreHelperLabel, 0, 0);
+
+        _ignoreCategoryCheckBoxes.Clear();
+        int ir = 1;
+        foreach (DetectionCategoryOption opt in DetectionClassifier.GetCategoryOptions())
+        {
+            var optRow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 2, 0, 2)
+            };
+            var chk = new CheckBox
+            {
+                Text = opt.Label,
+                AutoSize = true,
+                Margin = new Padding(0, 2, 6, 0)
+            };
+            _settingsToolTip.SetToolTip(chk, opt.Tooltip);
+            chk.CheckedChanged += (_, _) =>
+            {
+                UpdateIgnoreCategoriesSummary();
+                UpdateRecommendedStarIndicators();
+                MarkSettingsDirty();
+            };
+            var hintLbl = new Label
+            {
+                Text = "(?)",
+                AutoSize = true,
+                Font = _smallFont,
+                Margin = new Padding(0, 4, 0, 0),
+                Cursor = Cursors.Help,
+                Tag = "muted"
+            };
+            _settingsToolTip.SetToolTip(hintLbl, opt.Tooltip);
+            _ignoreCategoryHintLabels.Add(hintLbl);
+            _ignoreCategoryCheckBoxes[opt.Category] = chk;
+            optRow.Controls.AddRange([chk, hintLbl]);
+            ignoreInner.Controls.Add(optRow, 0, ir++);
+        }
+
+        ignoreCategoriesPanel.Controls.Add(ignoreInner);
+        ignoreCategoriesToggleBtn.Click += (_, _) => ToggleIgnoreCategories();
+        vtTable.Controls.Add(ignoreCategoriesPanel, 0, vr++);
+
+        AddSectionDivider(vtTable, ref vr);
+
         AddSettingFieldHeader(vtTable, ref vr, "API rate limit (requests / minute)", addTopSpacing: false);
         var rateLimitNum = new NoWheelNumericUpDown { Minimum = 1, Maximum = 1000, Width = 110 };
         rateLimitNum.ValueChanged += (_, _) =>
@@ -2037,6 +2170,7 @@ public sealed class DashboardForm : Form
             checkUpdatesBtn, installUpdateBtn, autoUpdateModeCombo, updateHelperLabel,
             apiKeyBox, toggleKeyBtn, testKeyBtn, keyStatusLabel, uploadPolicyCombo, filterModeCombo,
             uploadExtBox, archiveExtBox, resetExtBtn, thresholdContainer, thresholdSlider, thresholdDescLabel,
+            ignoreCategoriesToggleBtn, ignoreCategoriesSummaryLabel, ignoreCategoriesPanel,
             rateLimitNum, maxUploadNum, maxHashNum, rateLimitWarningLabel, maxUploadWarningLabel, maxHashWarningLabel,
             lowerRiskOnlyCheck, enableCirclCheck, enableMdCheck, mdKeyBox, toggleMdBtn, testMdBtn, mdStatusLabel,
             enableMbCheck, mbKeyBox, toggleMbBtn, testMbBtn, mbStatusLabel, saveBtn, resetDefaultsBtn, saveConfirmLabel);
@@ -2267,6 +2401,13 @@ public sealed class DashboardForm : Form
 
         _thresholdSlider.ApplyTheme(palette);
         _thresholdDescLabel.ForeColor = palette.TextSecondary;
+        _ignoreCategoriesSummaryLabel.ForeColor = palette.TextSecondary;
+        _ignoreCategoriesPanel.BackColor = palette.CardAltBg;
+        foreach (Label hintLbl in _ignoreCategoryHintLabels)
+        {
+            hintLbl.ForeColor = palette.TextMuted;
+        }
+
         _settingsLegendLabel.ForeColor = palette.TextSecondary;
         _updateHelperLabel.ForeColor = palette.TextSecondary;
         _installedVersionLabel.ForeColor = palette.TextPrimary;
@@ -2367,6 +2508,8 @@ public sealed class DashboardForm : Form
                 RefreshHeaderStatus();
                 RefreshDirectoriesGrid();
                 UpdateQueueBadge();
+                UpdateHistorySelectionDetails();
+                UpdateUploadAllUnknownButton();
                 if (_activeTabIndex == TabApi)
                 {
                     RefreshApiTab();
@@ -2635,7 +2778,9 @@ public sealed class DashboardForm : Form
                     || rec.Sha256.Contains(query, StringComparison.OrdinalIgnoreCase)
                     || rec.SignerName.Contains(query, StringComparison.OrdinalIgnoreCase)
                     || rec.SourceService.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || rec.Summary.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    || rec.Summary.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || rec.DetectionTags.Any(t => t.Tag.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    || rec.IgnoredTags.Any(t => t.Tag.Contains(query, StringComparison.OrdinalIgnoreCase));
                 if (!hit)
                 {
                     continue;
@@ -2655,15 +2800,13 @@ public sealed class DashboardForm : Form
         {
             ScanRecord rec = _displayedRecords[i];
             string localTime = rec.ScannedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-            string riskText = FileRiskClassifier.GetCategoryLabel(rec.RiskCategory);
             string verdictText = FormatVerdictLabel(rec.Verdict);
             string detectionsText = rec.TotalEngines > 0 ? $"{rec.MaliciousCount}/{rec.TotalEngines}" : "-";
             string sourceText = FormatSourceLabel(rec);
-            string detailText = rec.DetectionNames.Count > 0
-                ? string.Join("; ", rec.DetectionNames)
-                : rec.Summary;
+            string detailText = DetectionClassifier.FormatDetailsColumn(rec);
 
-            int rowIdx = _historyGrid.Rows.Add(localTime, rec.FileName, riskText, verdictText, detectionsText, sourceText, detailText);
+            int rowIdx = _historyGrid.Rows.Add(localTime, rec.FileName, verdictText, detectionsText, sourceText, detailText);
+            _historyGrid.Rows[rowIdx].Tag = rec;
             if (selectedId.HasValue && rec.Id == selectedId.Value)
             {
                 selectRow = rowIdx;
@@ -2681,41 +2824,41 @@ public sealed class DashboardForm : Form
 
         _historyGrid.ResumeLayout();
         UpdateHistorySelectionDetails();
+        UpdateUploadAllUnknownButton();
     }
 
     private void OnHistoryGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
     {
-        if (e.RowIndex < 0 || e.RowIndex >= _displayedRecords.Count)
+        if (e.RowIndex < 0 || e.RowIndex >= _historyGrid.Rows.Count)
         {
             return;
         }
 
-        ScanRecord rec = _displayedRecords[e.RowIndex];
-        if (e.ColumnIndex == 2)
+        if (_historyGrid.Rows[e.RowIndex].Tag is not ScanRecord rec)
         {
-            var (bg, fg) = _palette.GetRiskColors(rec.RiskCategory);
-            ModernGridHelper.DrawPillCell(e, FileRiskClassifier.GetCategoryLabel(rec.RiskCategory), bg, fg, _pillFont, _palette);
+            return;
         }
-        else if (e.ColumnIndex == 3)
+
+        if (e.ColumnIndex == 2)
         {
             var (bg, fg) = _palette.GetVerdictColors(rec.Verdict);
             ModernGridHelper.DrawPillCell(e, FormatVerdictLabel(rec.Verdict), bg, fg, _pillFont, _palette);
         }
-        else if (e.ColumnIndex == 4)
+        else if (e.ColumnIndex == 3)
         {
             string text = rec.TotalEngines > 0 ? $"{rec.MaliciousCount}/{rec.TotalEngines}" : "-";
-            Color bg = rec.MaliciousCount >= _engine.CurrentSettings.MaliciousThreshold
+            Color bg = rec.Verdict == ScanVerdict.Unsafe
                 ? _palette.DangerBg
-                : rec.MaliciousCount > 0 || rec.SuspiciousCount > 0
+                : rec.Verdict == ScanVerdict.LowRisk
                     ? _palette.WarningBg
-                    : rec.TotalEngines > 0
+                    : rec.Verdict == ScanVerdict.Clean && rec.TotalEngines > 0
                         ? _palette.SuccessBg
                         : _palette.NeutralBg;
-            Color fg = rec.MaliciousCount >= _engine.CurrentSettings.MaliciousThreshold
+            Color fg = rec.Verdict == ScanVerdict.Unsafe
                 ? _palette.DangerRed
-                : rec.MaliciousCount > 0 || rec.SuspiciousCount > 0
+                : rec.Verdict == ScanVerdict.LowRisk
                     ? _palette.WarningAmber
-                    : rec.TotalEngines > 0
+                    : rec.Verdict == ScanVerdict.Clean && rec.TotalEngines > 0
                         ? _palette.SuccessGreen
                         : _palette.NeutralSlate;
             ModernGridHelper.DrawPillCell(e, text, bg, fg, _pillFont, _palette);
@@ -2751,8 +2894,7 @@ public sealed class DashboardForm : Form
             return null;
         }
 
-        int idx = _historyGrid.SelectedRows[0].Index;
-        return idx >= 0 && idx < _displayedRecords.Count ? _displayedRecords[idx] : null;
+        return _historyGrid.SelectedRows[0].Tag as ScanRecord;
     }
 
     private void UpdateHistorySelectionDetails()
@@ -2781,18 +2923,23 @@ public sealed class DashboardForm : Form
         string riskPart = string.IsNullOrWhiteSpace(rec.RiskReason)
             ? FileRiskClassifier.GetCategoryLabel(rec.RiskCategory)
             : $"{FileRiskClassifier.GetCategoryLabel(rec.RiskCategory)} ({rec.RiskReason})";
-        _detailMetaLabel.Text = $"Risk: {riskPart}  |  Signature: {signerPart}  |  Size: {FormatBytes(rec.FileSizeBytes)}";
+        string ignoredPart = rec.IgnoredCount > 0
+            ? (rec.IgnoredTags.Count > 0
+                ? $"  |  Ignored: {DetectionClassifier.FormatTagsSummary(rec.IgnoredTags, 4)}"
+                : $"  |  Ignored: {rec.IgnoredCount} detection(s)")
+            : string.Empty;
+        _detailMetaLabel.Text = $"Risk: {riskPart}  |  Signature: {signerPart}  |  Size: {FormatBytes(rec.FileSizeBytes)}{ignoredPart}";
 
         _openReportBtn.Enabled = !string.IsNullOrWhiteSpace(rec.EffectiveReportUrl);
         _openLocationBtn.Enabled = fileExists;
         _scanOnVtBtn.Enabled = fileExists && _engine.HasApiKey;
-        bool canAttemptUpload = fileExists && rec.Verdict is ScanVerdict.Unknown or ScanVerdict.Skipped or ScanVerdict.Error;
+        bool canAttemptUpload = rec.Verdict is ScanVerdict.Unknown or ScanVerdict.Skipped or ScanVerdict.Error;
         _uploadSelectedBtn.Enabled = canAttemptUpload;
 
-        string uploadTip = !fileExists
-            ? "File no longer exists on disk."
-            : !canAttemptUpload
-                ? "Upload to VT is available for Unknown, Skipped, or Error results."
+        string uploadTip = !canAttemptUpload
+            ? "Upload to VT is available for Unknown, Skipped, or Error results."
+            : !fileExists
+                ? "File is no longer at this path; click for details."
                 : ScanEngine.EvaluateManualUpload(rec.FileSizeBytes, true, _engine.HasApiKey) switch
                 {
                     ManualUploadStrategy.DirectApiUpload => "Upload this file to VirusTotal for full antivirus analysis.",
@@ -2803,6 +2950,24 @@ public sealed class DashboardForm : Form
                     _ => "Upload this file to VirusTotal."
                 };
         SetToolTipIfChanged(_uploadSelectedBtn, uploadTip);
+    }
+
+    private void UpdateUploadAllUnknownButton()
+    {
+        int unknownCount = _engine.GetLatestUnknownRecords().Count;
+        string targetText = unknownCount > 0 ? $"Upload All Unknown ({unknownCount})" : "Upload All Unknown";
+        if (!string.Equals(_uploadAllUnknownBtn.Text, targetText, StringComparison.Ordinal))
+        {
+            _uploadAllUnknownBtn.Text = targetText;
+        }
+
+        _uploadAllUnknownBtn.Enabled = unknownCount > 0;
+        string tip = unknownCount == 0
+            ? "No files currently have an Unknown verdict."
+            : !_engine.HasApiKey
+                ? "Add a VirusTotal API key in Settings to upload all unknown files."
+                : $"Queue all {unknownCount} unique Unknown file(s) for VirusTotal upload in one click.";
+        SetToolTipIfChanged(_uploadAllUnknownBtn, tip);
     }
 
     private void RefreshQueueGrid()
@@ -3283,6 +3448,15 @@ public sealed class DashboardForm : Form
                 {
                     SelectTab(TabQueued);
                 }
+                else
+                {
+                    MessageBox.Show(
+                        this,
+                        "Could not queue this file for VirusTotal upload. It may be locked by another program, inaccessible, or moved.",
+                        "Upload Could Not Be Queued",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
 
                 return;
 
@@ -3296,6 +3470,15 @@ public sealed class DashboardForm : Form
                             if (_engine.ManualUploadRecord(rec))
                             {
                                 SelectTab(TabQueued);
+                            }
+                            else
+                            {
+                                MessageBox.Show(
+                                    this,
+                                    "Could not queue this file for VirusTotal upload. It may be locked by another program, inaccessible, or moved.",
+                                    "Upload Could Not Be Queued",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Warning);
                             }
 
                             break;
@@ -3316,6 +3499,63 @@ public sealed class DashboardForm : Form
 
                 break;
         }
+    }
+
+    private void UploadAllUnknownRecords()
+    {
+        if (!_engine.HasApiKey)
+        {
+            if (MessageBox.Show(
+                this,
+                "A VirusTotal API key is required to upload unknown files. Open Settings now?",
+                "VirusTotal API Key Required",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                SelectTab(TabSettings, focusApiKey: true);
+            }
+
+            return;
+        }
+
+        BulkUploadResult res = _engine.ManualUploadAllUnknown();
+        if (res.MissingApiKey)
+        {
+            SelectTab(TabSettings, focusApiKey: true);
+            return;
+        }
+
+        int totalSkipped = res.SkippedMissingCount + res.SkippedEmptyCount + res.SkippedTooLargeCount;
+        if (res.QueuedCount > 0 || res.AlreadyQueuedCount > 0)
+        {
+            SelectTab(TabQueued);
+            if (totalSkipped > 0)
+            {
+                var skippedParts = new List<string>();
+                if (res.SkippedMissingCount > 0) skippedParts.Add($"{res.SkippedMissingCount} missing");
+                if (res.SkippedEmptyCount > 0) skippedParts.Add($"{res.SkippedEmptyCount} empty");
+                if (res.SkippedTooLargeCount > 0) skippedParts.Add($"{res.SkippedTooLargeCount} over 650 MB");
+                _queueInfoLabel.Text = $"Queued {res.QueuedCount} unknown file(s) for upload (skipped: {string.Join(", ", skippedParts)}).";
+            }
+
+            return;
+        }
+
+        var reasons = new List<string>();
+        if (res.SkippedMissingCount > 0) reasons.Add($"{res.SkippedMissingCount} missing from disk");
+        if (res.SkippedTooLargeCount > 0) reasons.Add($"{res.SkippedTooLargeCount} over VirusTotal's 650 MB limit");
+        if (res.SkippedEmptyCount > 0) reasons.Add($"{res.SkippedEmptyCount} empty (0 bytes)");
+
+        string detail = reasons.Count > 0
+            ? string.Join(", ", reasons) + "."
+            : "No eligible Unknown files found.";
+        MessageBox.Show(
+            this,
+            $"No unknown files could be queued for upload: {detail}",
+            "Upload All Unknown",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+        UpdateUploadAllUnknownButton();
     }
 
     private void PromptManualFileScan()
@@ -3520,6 +3760,13 @@ public sealed class DashboardForm : Form
             _archiveExtTextBox.Text = string.Join(", ", s.ArchiveExtensions);
             _thresholdSlider.Value = Math.Clamp(s.MaliciousThreshold, ModernThresholdSlider.MinThreshold, ModernThresholdSlider.MaxThreshold);
             UpdateThresholdDescriptionLabel(_thresholdDescLabel, _thresholdSlider.Value);
+            DetectionIgnoreSettings ignore = s.DetectionIgnore ?? new DetectionIgnoreSettings();
+            foreach (var (category, chk) in _ignoreCategoryCheckBoxes)
+            {
+                chk.Checked = DetectionClassifier.IsCategoryEnabled(ignore, category);
+            }
+
+            UpdateIgnoreCategoriesSummary();
             _rateLimitNumeric.Value = Math.Clamp(s.MaxRequestsPerMinute, (int)_rateLimitNumeric.Minimum, (int)_rateLimitNumeric.Maximum);
             _maxUploadMbNumeric.Value = Math.Clamp(s.MaxUploadSizeMb, (int)_maxUploadMbNumeric.Minimum, (int)_maxUploadMbNumeric.Maximum);
             _maxHashMbNumeric.Value = Math.Clamp(s.MaxHashSizeMb, (int)_maxHashMbNumeric.Minimum, (int)_maxHashMbNumeric.Maximum);
@@ -3611,6 +3858,15 @@ public sealed class DashboardForm : Form
         settings.ArchiveExtensions = SettingsStore.NormalizeExtensions(
             _archiveExtTextBox.Text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries));
         settings.MaliciousThreshold = _thresholdSlider.Value;
+        settings.DetectionIgnore = new DetectionIgnoreSettings
+        {
+            IgnorePua = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Pua),
+            IgnoreAdware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Adware),
+            IgnoreRiskware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Riskware),
+            IgnoreNotAVirus = IsIgnoreCategoryChecked(DetectionIgnoreCategory.NotAVirus),
+            IgnoreHackTool = IsIgnoreCategoryChecked(DetectionIgnoreCategory.HackTool),
+            IgnoreGrayware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Grayware)
+        };
         settings.MaxRequestsPerMinute = (int)_rateLimitNumeric.Value;
         settings.MaxUploadSizeMb = (int)_maxUploadMbNumeric.Value;
         settings.MaxHashSizeMb = (int)_maxHashMbNumeric.Value;
@@ -3734,7 +3990,68 @@ public sealed class DashboardForm : Form
         }
     }
 
+    private bool IsIgnoreCategoryChecked(DetectionIgnoreCategory category) =>
+        _ignoreCategoryCheckBoxes.TryGetValue(category, out CheckBox? chk) && chk.Checked;
+
+    private bool AnyIgnoreCategoryChecked() =>
+        _ignoreCategoryCheckBoxes.Values.Any(c => c.Checked);
+
+    private void UpdateIgnoreCategoriesSummary()
+    {
+        var current = new DetectionIgnoreSettings
+        {
+            IgnorePua = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Pua),
+            IgnoreAdware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Adware),
+            IgnoreRiskware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Riskware),
+            IgnoreNotAVirus = IsIgnoreCategoryChecked(DetectionIgnoreCategory.NotAVirus),
+            IgnoreHackTool = IsIgnoreCategoryChecked(DetectionIgnoreCategory.HackTool),
+            IgnoreGrayware = IsIgnoreCategoryChecked(DetectionIgnoreCategory.Grayware)
+        };
+        List<string> labels = current.GetEnabledLabels();
+        _ignoreCategoriesSummaryLabel.Text = labels.Count == 0
+            ? "None ignored (all detections count)"
+            : $"Ignoring: {string.Join(", ", labels)}";
+    }
+
     public int ActiveTabIndex => _activeTabIndex;
+
+    public IReadOnlyList<string> GetHistoryGridColumnNamesForTest() =>
+        _historyGrid.Columns.Cast<DataGridViewColumn>().Select(c => c.Name).ToList();
+
+    public IReadOnlyList<string> GetQueueGridColumnNamesForTest() =>
+        _queueGrid.Columns.Cast<DataGridViewColumn>().Select(c => c.Name).ToList();
+
+    public string GetHistoryDetailsCellForTest(int rowIndex) =>
+        _historyGrid.Rows[rowIndex].Cells["Details"].Value?.ToString() ?? string.Empty;
+
+    public ScanRecord? GetHistoryRowTagForTest(int rowIndex) =>
+        _historyGrid.Rows[rowIndex].Tag as ScanRecord;
+
+    public void SortHistoryGridByColumnForTest(string columnName)
+    {
+        DataGridViewColumn col = _historyGrid.Columns[columnName]!;
+        _historyGrid.Sort(col, System.ComponentModel.ListSortDirection.Ascending);
+    }
+
+    private void ToggleIgnoreCategories()
+    {
+        _ignoreCategoriesExpanded = !_ignoreCategoriesExpanded;
+        _ignoreCategoriesPanel.Visible = _ignoreCategoriesExpanded;
+        _ignoreCategoriesToggleBtn.Text = _ignoreCategoriesExpanded
+            ? "▾ Hide ignored categories"
+            : "▸ Configure ignored categories";
+        UpdateResponsiveCards(_settingsScrollPanel, force: true);
+    }
+
+    public void ToggleIgnoreCategoriesForTest()
+    {
+        ToggleIgnoreCategories();
+    }
+
+    public bool IsIgnoreCategoriesExpandedForTest() => _ignoreCategoriesExpanded;
+
+    public (string Text, bool Enabled) GetUploadAllUnknownButtonStateForTest() =>
+        (_uploadAllUnknownBtn.Text, _uploadAllUnknownBtn.Enabled);
 
     public bool UsesCompositedExStyleForTest() => (CreateParams.ExStyle & 0x02000000) != 0;
 

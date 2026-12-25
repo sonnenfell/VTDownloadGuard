@@ -418,6 +418,198 @@ public sealed class ScanEngine : IDisposable
         return true;
     }
 
+    public IReadOnlyList<ScanRecord> GetLatestUnknownRecords()
+    {
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unknown = new List<ScanRecord>();
+
+        foreach (ScanRecord rec in _historyStore.GetHistory())
+        {
+            if (string.IsNullOrWhiteSpace(rec.FilePath))
+            {
+                continue;
+            }
+
+            string normalized;
+            try
+            {
+                normalized = Path.GetFullPath(rec.FilePath);
+            }
+            catch
+            {
+                normalized = rec.FilePath.Trim();
+            }
+
+            if (!seenPaths.Add(normalized))
+            {
+                continue;
+            }
+
+            if (rec.Verdict == ScanVerdict.Unknown)
+            {
+                unknown.Add(rec);
+            }
+        }
+
+        return unknown;
+    }
+
+    public BulkUploadResult ManualUploadAllUnknown()
+    {
+        if (_disposed)
+        {
+            return new BulkUploadResult(0, 0, 0, 0, 0, MissingApiKey: false);
+        }
+
+        if (!HasApiKey)
+        {
+            return new BulkUploadResult(0, 0, 0, 0, 0, MissingApiKey: true);
+        }
+
+        IReadOnlyList<ScanRecord> unknownRecords = GetLatestUnknownRecords();
+        int queued = 0;
+        int alreadyQueued = 0;
+        int skippedMissing = 0;
+        int skippedEmpty = 0;
+        int skippedTooLarge = 0;
+        int signalCount = 0;
+
+        var eligible = new List<(ScanRecord Record, string NormalizedPath, long FileSize)>();
+        foreach (ScanRecord rec in unknownRecords)
+        {
+            string normalizedPath;
+            try
+            {
+                normalizedPath = Path.GetFullPath(rec.FilePath);
+            }
+            catch
+            {
+                skippedMissing++;
+                continue;
+            }
+
+            long fileSize;
+            try
+            {
+                var info = new FileInfo(normalizedPath);
+                if (!info.Exists)
+                {
+                    skippedMissing++;
+                    continue;
+                }
+
+                fileSize = info.Length;
+            }
+            catch
+            {
+                skippedMissing++;
+                continue;
+            }
+
+            if (fileSize <= 0)
+            {
+                skippedEmpty++;
+                continue;
+            }
+
+            if (fileSize > VirusTotalClient.LargeUploadLimitBytes)
+            {
+                skippedTooLarge++;
+                continue;
+            }
+
+            eligible.Add((rec, normalizedPath, fileSize));
+        }
+
+        if (eligible.Count > 0)
+        {
+            lock (_queueSync)
+            {
+                if (_disposed)
+                {
+                    return new BulkUploadResult(0, 0, skippedMissing, skippedEmpty, skippedTooLarge, MissingApiKey: false);
+                }
+
+                bool modified = false;
+                foreach (var (record, normalizedPath, fileSize) in eligible)
+                {
+                    if (_activeItem is not null
+                        && string.Equals(_activeItem.FilePath, normalizedPath, StringComparison.OrdinalIgnoreCase)
+                        && _activeItem.ForceUpload)
+                    {
+                        alreadyQueued++;
+                        continue;
+                    }
+
+                    QueuedScanItem? existing = _queuedItems.FirstOrDefault(i =>
+                        string.Equals(i.FilePath, normalizedPath, StringComparison.OrdinalIgnoreCase));
+
+                    if (existing is not null)
+                    {
+                        if (existing.ForceUpload)
+                        {
+                            alreadyQueued++;
+                            continue;
+                        }
+
+                        existing.FileSizeBytes = fileSize;
+                        existing.ManualBoost = true;
+                        existing.BoostOrder = Interlocked.Increment(ref _promoteCounter);
+                        existing.ForceUpload = true;
+                        existing.ForceVirusTotal = true;
+                        existing.Stage = "Prioritized for upload";
+                        queued++;
+                        modified = true;
+                    }
+                    else
+                    {
+                        string reason = string.IsNullOrWhiteSpace(record.RiskReason)
+                            ? "Manual VirusTotal upload"
+                            : record.RiskReason;
+                        _queuedItems.Add(new QueuedScanItem
+                        {
+                            FilePath = normalizedPath,
+                            FileName = Path.GetFileName(normalizedPath),
+                            FileSizeBytes = fileSize,
+                            RiskCategory = record.RiskCategory,
+                            RiskScore = FileRiskClassifier.GetDefaultScore(record.RiskCategory),
+                            RiskReason = reason,
+                            SignerName = record.SignerName,
+                            EnqueuedAtUtc = DateTimeOffset.UtcNow,
+                            State = "Queued",
+                            Stage = "Prioritized for upload",
+                            ManualBoost = true,
+                            BoostOrder = Interlocked.Increment(ref _promoteCounter),
+                            ForceUpload = true,
+                            ForceVirusTotal = true
+                        });
+                        queued++;
+                        signalCount++;
+                        modified = true;
+                    }
+                }
+
+                if (modified)
+                {
+                    _queuedItems.Sort(CompareQueueItems);
+                }
+            }
+
+            if (signalCount > 0)
+            {
+                _queueSignal.Release(signalCount);
+            }
+
+            if (queued > 0)
+            {
+                RaiseQueueChanged();
+                RaiseStatusChanged();
+            }
+        }
+
+        return new BulkUploadResult(queued, alreadyQueued, skippedMissing, skippedEmpty, skippedTooLarge, MissingApiKey: false);
+    }
+
     public void RescanOnVirusTotal(ScanRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -996,7 +1188,7 @@ public sealed class ScanEngine : IDisposable
         string sha256;
         try
         {
-            await using var fs = new FileStream(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+            await using var fs = new FileStream(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, useAsync: true);
             byte[] hashBytes = await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false);
             sha256 = Convert.ToHexStringLower(hashBytes);
         }
@@ -1034,17 +1226,27 @@ public sealed class ScanEngine : IDisposable
             if (cached.WasFoundOnVirusTotal || hasSecondaryVerdict)
             {
                 _historyStore.RecordCacheHit();
+                DetectionClassificationResult classified = DetectionClassifier.Evaluate(
+                    cached.EngineDetections,
+                    cached.DetectionNames,
+                    cached.MaliciousCount,
+                    cached.SuspiciousCount,
+                    settings.DetectionIgnore);
+
+                int effMalicious = classified.EffectiveMaliciousCount;
+                int effSuspicious = classified.EffectiveSuspiciousCount;
+
                 ScanVerdict verdict = cached.WasFoundOnVirusTotal
-                    ? VirusTotalClient.EvaluateVerdict(cached.MaliciousCount, cached.SuspiciousCount, settings.MaliciousThreshold)
-                    : cached.MaliciousCount > 0
-                        ? (cached.MaliciousCount >= settings.MaliciousThreshold || string.Equals(cached.SourceService, SecondaryHashLookupService.MalwareBazaarServiceName, StringComparison.OrdinalIgnoreCase)
+                    ? VirusTotalClient.EvaluateVerdict(effMalicious, effSuspicious, settings.MaliciousThreshold)
+                    : effMalicious > 0
+                        ? (effMalicious >= settings.MaliciousThreshold || string.Equals(cached.SourceService, SecondaryHashLookupService.MalwareBazaarServiceName, StringComparison.OrdinalIgnoreCase)
                             ? ScanVerdict.Unsafe
                             : ScanVerdict.LowRisk)
                         : ScanVerdict.Clean;
 
-                string summary = !string.IsNullOrWhiteSpace(cached.SummaryNote)
+                string summary = (!string.IsNullOrWhiteSpace(cached.SummaryNote) && !cached.WasFoundOnVirusTotal && classified.IgnoredCount == 0)
                     ? $"{cached.SummaryNote} (cached)"
-                    : BuildVerdictSummary(verdict, cached.MaliciousCount, cached.SuspiciousCount, cached.TotalEngines, fromCache: true, uploaded: false);
+                    : BuildVerdictSummary(verdict, effMalicious, effSuspicious, cached.TotalEngines, fromCache: true, uploaded: false, classified.IgnoredCount);
 
                 string reportUrl = !string.IsNullOrWhiteSpace(cached.ReportUrl) ? cached.ReportUrl : vtUrl;
 
@@ -1055,10 +1257,14 @@ public sealed class ScanEngine : IDisposable
                     Sha256 = sha256,
                     FileSizeBytes = fileSize,
                     Verdict = verdict,
-                    MaliciousCount = cached.MaliciousCount,
-                    SuspiciousCount = cached.SuspiciousCount,
+                    MaliciousCount = effMalicious,
+                    SuspiciousCount = effSuspicious,
                     TotalEngines = cached.TotalEngines,
-                    DetectionNames = [.. cached.DetectionNames],
+                    DetectionNames = [.. classified.ActiveDetectionNames],
+                    EngineDetections = [.. cached.EngineDetections],
+                    DetectionTags = [.. classified.ActiveTags],
+                    IgnoredCount = classified.IgnoredCount,
+                    IgnoredTags = [.. classified.IgnoredTags],
                     Summary = summary,
                     VirusTotalUrl = vtUrl,
                     ReportUrl = reportUrl,
@@ -1122,14 +1328,26 @@ public sealed class ScanEngine : IDisposable
                     ? vtUrl
                     : secondaryResult.ReportUrl;
 
+                int rawMalicious = secondaryResult.RawMaliciousCount > 0
+                    ? secondaryResult.RawMaliciousCount
+                    : secondaryResult.MaliciousCount;
+
+                DetectionClassificationResult classified = DetectionClassifier.Evaluate(
+                    secondaryResult.EngineDetections,
+                    secondaryResult.DetectionNames,
+                    rawMalicious,
+                    0,
+                    settings.DetectionIgnore);
+
                 _historyStore.UpsertCacheEntry(new HashCacheEntry
                 {
                     Sha256 = sha256,
                     CachedAtUtc = DateTimeOffset.UtcNow,
-                    MaliciousCount = secondaryResult.MaliciousCount,
+                    MaliciousCount = rawMalicious,
                     SuspiciousCount = 0,
                     TotalEngines = secondaryResult.TotalEngines,
                     DetectionNames = [.. secondaryResult.DetectionNames],
+                    EngineDetections = [.. secondaryResult.EngineDetections],
                     WasFoundOnVirusTotal = false,
                     SourceService = secondaryResult.ServiceName,
                     SummaryNote = secondaryResult.Summary,
@@ -1143,10 +1361,14 @@ public sealed class ScanEngine : IDisposable
                     Sha256 = sha256,
                     FileSizeBytes = fileSize,
                     Verdict = verdict,
-                    MaliciousCount = secondaryResult.MaliciousCount,
+                    MaliciousCount = classified.EffectiveMaliciousCount,
                     SuspiciousCount = 0,
                     TotalEngines = secondaryResult.TotalEngines,
-                    DetectionNames = [.. secondaryResult.DetectionNames],
+                    DetectionNames = [.. classified.ActiveDetectionNames],
+                    EngineDetections = [.. secondaryResult.EngineDetections],
+                    DetectionTags = [.. classified.ActiveTags],
+                    IgnoredCount = classified.IgnoredCount,
+                    IgnoredTags = [.. classified.IgnoredTags],
                     Summary = secondaryResult.Summary,
                     VirusTotalUrl = vtUrl,
                     ReportUrl = reportUrl,
@@ -1193,7 +1415,7 @@ public sealed class ScanEngine : IDisposable
 
             if (lookupResult.Outcome == VtOutcome.Found)
             {
-                RecordFoundResult(item, sha256, fileSize, vtUrl, lookupResult, settings.MaliciousThreshold, uploaded: false);
+                RecordFoundResult(item, sha256, fileSize, vtUrl, lookupResult, settings, uploaded: false);
                 return;
             }
 
@@ -1245,7 +1467,7 @@ public sealed class ScanEngine : IDisposable
 
         if (uploadResult.Outcome == VtOutcome.Found)
         {
-            RecordFoundResult(item, sha256, fileSize, vtUrl, uploadResult, settings.MaliciousThreshold, uploaded: true);
+            RecordFoundResult(item, sha256, fileSize, vtUrl, uploadResult, settings, uploaded: true);
             return;
         }
 
@@ -1280,7 +1502,7 @@ public sealed class ScanEngine : IDisposable
         long fileSize,
         string vtUrl,
         VtReportResult result,
-        int threshold,
+        AppSettings settings,
         bool uploaded)
     {
         _historyStore.UpsertCacheEntry(new HashCacheEntry
@@ -1291,12 +1513,22 @@ public sealed class ScanEngine : IDisposable
             SuspiciousCount = result.SuspiciousCount,
             TotalEngines = result.TotalEngines,
             DetectionNames = [.. result.DetectionNames],
+            EngineDetections = [.. result.EngineDetections],
             WasFoundOnVirusTotal = true,
             SourceService = "VirusTotal",
             ReportUrl = vtUrl
         });
 
-        ScanVerdict verdict = VirusTotalClient.EvaluateVerdict(result.MaliciousCount, result.SuspiciousCount, threshold);
+        DetectionClassificationResult classified = DetectionClassifier.Evaluate(
+            result.EngineDetections,
+            result.DetectionNames,
+            result.MaliciousCount,
+            result.SuspiciousCount,
+            settings.DetectionIgnore);
+
+        int effMalicious = classified.EffectiveMaliciousCount;
+        int effSuspicious = classified.EffectiveSuspiciousCount;
+        ScanVerdict verdict = VirusTotalClient.EvaluateVerdict(effMalicious, effSuspicious, settings.MaliciousThreshold);
         PublishScanRecord(new ScanRecord
         {
             FilePath = item.FilePath,
@@ -1304,11 +1536,15 @@ public sealed class ScanEngine : IDisposable
             Sha256 = sha256,
             FileSizeBytes = fileSize,
             Verdict = verdict,
-            MaliciousCount = result.MaliciousCount,
-            SuspiciousCount = result.SuspiciousCount,
+            MaliciousCount = effMalicious,
+            SuspiciousCount = effSuspicious,
             TotalEngines = result.TotalEngines,
-            DetectionNames = [.. result.DetectionNames],
-            Summary = BuildVerdictSummary(verdict, result.MaliciousCount, result.SuspiciousCount, result.TotalEngines, fromCache: false, uploaded),
+            DetectionNames = [.. classified.ActiveDetectionNames],
+            EngineDetections = [.. result.EngineDetections],
+            DetectionTags = [.. classified.ActiveTags],
+            IgnoredCount = classified.IgnoredCount,
+            IgnoredTags = [.. classified.IgnoredTags],
+            Summary = BuildVerdictSummary(verdict, effMalicious, effSuspicious, result.TotalEngines, fromCache: false, uploaded, classified.IgnoredCount),
             VirusTotalUrl = vtUrl,
             ReportUrl = vtUrl,
             SourceService = "VirusTotal",
@@ -1375,14 +1611,16 @@ public sealed class ScanEngine : IDisposable
         int suspicious,
         int total,
         bool fromCache,
-        bool uploaded)
+        bool uploaded,
+        int ignoredCount = 0)
     {
         string source = fromCache ? "cached" : uploaded ? "uploaded" : "VT lookup";
+        string ignoredSuffix = ignoredCount > 0 ? $", {ignoredCount} ignored" : string.Empty;
         return verdict switch
         {
-            ScanVerdict.Unsafe => $"UNSAFE: {malicious}/{total} malicious ({source})",
-            ScanVerdict.LowRisk => $"Low risk: {malicious} malicious, {suspicious} suspicious of {total} ({source})",
-            _ => $"Clean: 0/{total} detections ({source})"
+            ScanVerdict.Unsafe => $"UNSAFE: {malicious}/{total} malicious ({source}{ignoredSuffix})",
+            ScanVerdict.LowRisk => $"Low risk: {malicious} malicious, {suspicious} suspicious of {total} ({source}{ignoredSuffix})",
+            _ => $"Clean: 0/{total} detections ({source}{ignoredSuffix})"
         };
     }
 

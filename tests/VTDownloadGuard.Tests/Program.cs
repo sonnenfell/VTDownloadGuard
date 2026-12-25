@@ -74,6 +74,9 @@ internal static class Program
             ("UpdateService version comparison, critical marker, auto-policy, and GitHub API", TestUpdateServiceLogic),
             ("Self-update SHA-256 verification, zip staging, backup, and data preservation", TestSelfUpdateDataPreservation),
             ("AppSettings reset to defaults and VirusTotal free-API limit warnings", TestResetDefaultsAndVtLimitWarnings),
+            ("DetectionClassifier ignore categories, tag ordering, and Details formatting", TestDetectionClassifierAndDetailsFormatting),
+            ("ScanEngine ignore categories and cache re-evaluation", TestScanEngineIgnoreCategoriesAndCacheReevaluation),
+            ("Bulk ManualUploadAllUnknown deduplication and skip reporting", TestBulkManualUploadAllUnknown),
             ("DashboardForm, OnboardingDialog, and TutorialSession UI smoke test", TestDashboardUiSmoke)
         };
 
@@ -1735,7 +1738,38 @@ internal static class Program
                     RiskReason = "Digitally signed by Test",
                     SignerName = "Test Publisher",
                     SourceService = "VirusTotal",
-                    Summary = "Clean: 0/72 detections"
+                    Summary = "Clean: 0/72 detections",
+                    IgnoredCount = 2,
+                    IgnoredTags = [new DetectionTagCount { Tag = "PUA", Count = 2 }],
+                    FromCache = true
+                });
+                history.AddOrUpdateScanRecord(new ScanRecord
+                {
+                    FileName = "alpha_unsafe.exe",
+                    FilePath = Path.Combine(tempDir, "alpha_unsafe.exe"),
+                    Sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    FileSizeBytes = 4096,
+                    Verdict = ScanVerdict.Unsafe,
+                    MaliciousCount = 3,
+                    TotalEngines = 70,
+                    DetectionNames = ["VendorA: Trojan.Win32.Bad", "VendorB: Trojan.Generic", "VendorC: Adware.Offer"],
+                    DetectionTags =
+                    [
+                        new DetectionTagCount { Tag = "Trojan", Count = 2 },
+                        new DetectionTagCount { Tag = "Adware", Count = 1 }
+                    ],
+                    SourceService = "VirusTotal",
+                    Summary = "UNSAFE: 3/70 malicious"
+                });
+                history.AddOrUpdateScanRecord(new ScanRecord
+                {
+                    FileName = "z_unknown.exe",
+                    FilePath = Path.Combine(tempDir, "z_unknown.exe"),
+                    Sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    FileSizeBytes = 1024,
+                    Verdict = ScanVerdict.Unknown,
+                    SourceService = "VirusTotal",
+                    Summary = "Unknown to VirusTotal; not uploaded per policy."
                 });
 
                 var limiter = new RateLimiter(4);
@@ -1750,6 +1784,45 @@ internal static class Program
                 form.PerformLayout();
                 Assert(!form.UsesCompositedExStyleForTest(),
                     "DashboardForm must not use WS_EX_COMPOSITED (prevents black startup frames and dropdown border flicker).");
+
+                IReadOnlyList<string> historyCols = form.GetHistoryGridColumnNamesForTest();
+                Assert(historyCols.SequenceEqual(["Time", "FileName", "Verdict", "Detections", "Source", "Details"]),
+                    $"Unexpected Recent Scans columns: [{string.Join(", ", historyCols)}].");
+
+                IReadOnlyList<string> queueCols = form.GetQueueGridColumnNamesForTest();
+                Assert(queueCols.Contains("RiskCategory"), "Queued tab must keep RiskCategory column.");
+
+                var uploadAllState = form.GetUploadAllUnknownButtonStateForTest();
+                Assert(uploadAllState.Enabled && uploadAllState.Text == "Upload All Unknown (1)",
+                    $"Expected enabled 'Upload All Unknown (1)', got '{uploadAllState.Text}' (enabled={uploadAllState.Enabled}).");
+
+                // Sort Recent Scans ascending by FileName and verify row.Tag stays aligned and Details are clean
+                form.SortHistoryGridByColumnForTest("FileName");
+                ScanRecord? sortedFirst = form.GetHistoryRowTagForTest(0);
+                Assert(sortedFirst is not null && sortedFirst.FileName == "alpha_unsafe.exe",
+                    $"Row tag desynchronized after sorting; got '{sortedFirst?.FileName}'.");
+                string unsafeDetails = form.GetHistoryDetailsCellForTest(0);
+                Assert(unsafeDetails.Contains("Trojan (2), Adware (1)", StringComparison.Ordinal)
+                    && !unsafeDetails.Contains("VendorA", StringComparison.Ordinal)
+                    && !unsafeDetails.Contains("UNSAFE", StringComparison.OrdinalIgnoreCase),
+                    $"Unexpected unsafe Details cell: '{unsafeDetails}'.");
+
+                ScanRecord? sortedSecond = form.GetHistoryRowTagForTest(1);
+                Assert(sortedSecond is not null && sortedSecond.FileName == "smoke_test.exe",
+                    $"Expected smoke_test.exe at sorted row 1, got '{sortedSecond?.FileName}'.");
+                string cleanDetails = form.GetHistoryDetailsCellForTest(1);
+                Assert(cleanDetails.Contains("Ignored: PUA (2)", StringComparison.Ordinal)
+                    && cleanDetails.Contains("Cached", StringComparison.Ordinal)
+                    && !cleanDetails.Contains("Clean:", StringComparison.OrdinalIgnoreCase),
+                    $"Unexpected clean Details cell: '{cleanDetails}'.");
+
+                // Toggle expandable ignore categories drawer in Settings
+                form.SelectTab(4);
+                Assert(!form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should start collapsed.");
+                form.ToggleIgnoreCategoriesForTest();
+                Assert(form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should expand on click.");
+                form.ToggleIgnoreCategoriesForTest();
+                Assert(!form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should collapse on second click.");
 
                 IReadOnlyList<string> expectedCardOrder =
                 [
@@ -1917,5 +1990,291 @@ internal static class Program
         }
 
         return Task.CompletedTask;
+    }
+
+    private static Task TestDetectionClassifierAndDetailsFormatting()
+    {
+        // All 6 options must exist with meaningful tooltips
+        var options = DetectionClassifier.GetCategoryOptions();
+        Assert(options.Count == 6, $"Expected 6 ignore category options, got {options.Count}.");
+        Assert(options.All(o => !string.IsNullOrWhiteSpace(o.Tooltip) && o.Tooltip.Length > 40),
+            "Every ignore category option must include a descriptive tooltip.");
+
+        var allIgnore = new DetectionIgnoreSettings
+        {
+            IgnorePua = true,
+            IgnoreAdware = true,
+            IgnoreRiskware = true,
+            IgnoreNotAVirus = true,
+            IgnoreHackTool = true,
+            IgnoreGrayware = true
+        };
+        Assert(DetectionClassifier.IsIgnored("PUA.Win32.Offer", allIgnore, out string t1) && t1 == "PUA", "PUA should match.");
+        Assert(DetectionClassifier.IsIgnored("PUP.Optional.BundleInstaller", allIgnore, out string t2) && t2 == "PUA", "PUP should match PUA.");
+        Assert(DetectionClassifier.IsIgnored("Adware.InstallCore", allIgnore, out string t3) && t3 == "Adware", "Adware should match.");
+        Assert(DetectionClassifier.IsIgnored("RiskTool.Win64.RemoteAdmin", allIgnore, out string t4) && t4 == "Riskware", "RiskTool should match Riskware.");
+        Assert(DetectionClassifier.IsIgnored("not-a-virus:Downloader.Win32.Agent", allIgnore, out string t5) && t5 == "Not-a-virus", "not-a-virus prefix should match.");
+        Assert(DetectionClassifier.IsIgnored("HackTool.Win32.Patcher", allIgnore, out string t6) && t6 == "HackTool", "HackTool should match.");
+        Assert(DetectionClassifier.IsIgnored("Grayware.Generic.Toolbar", allIgnore, out string t7) && t7 == "Grayware", "Grayware should match.");
+
+        // Hard malware must NOT be ignored even if PUA is present (unless explicitly not-a-virus:)
+        var puaOnly = new DetectionIgnoreSettings { IgnorePua = true };
+        Assert(!DetectionClassifier.IsIgnored("Trojan.PUA.Dropper", puaOnly, out _),
+            "Hard malware label containing Trojan/Dropper must not be ignored by IgnorePua.");
+        Assert(!DetectionClassifier.IsIgnored("Trojan.Win32.Generic", allIgnore, out _),
+            "Hard malware Trojan must never be ignored.");
+
+        // Tag ordering (descending count) and no vendor prefixes
+        var detections = new List<EngineDetection>
+        {
+            new() { Engine = "AV1", Category = "malicious", Result = "Trojan.Win32.Foo" },
+            new() { Engine = "AV2", Category = "malicious", Result = "Win64/Trojan.Bar" },
+            new() { Engine = "AV3", Category = "malicious", Result = "TRJ.Baz" },
+            new() { Engine = "AV4", Category = "malicious", Result = "PUA.Optional.Bundle" },
+            new() { Engine = "AV5", Category = "malicious", Result = "PUP.Win32.Helper" },
+            new() { Engine = "AV6", Category = "suspicious", Result = "HEUR:Suspicious.X" }
+        };
+        var resNoIgnore = DetectionClassifier.Evaluate(detections, null, 5, 1, new DetectionIgnoreSettings());
+        Assert(resNoIgnore.EffectiveMaliciousCount == 5 && resNoIgnore.EffectiveSuspiciousCount == 1,
+            "Counts should be unchanged with no ignores.");
+        Assert(resNoIgnore.ActiveTags[0].Tag == "Trojan" && resNoIgnore.ActiveTags[0].Count == 3
+            && resNoIgnore.ActiveTags[1].Tag == "PUA" && resNoIgnore.ActiveTags[1].Count == 2
+            && resNoIgnore.ActiveTags[2].Tag == "Heuristic" && resNoIgnore.ActiveTags[2].Count == 1,
+            $"Unexpected tag ordering: [{string.Join(", ", resNoIgnore.ActiveTags.Select(t => $"{t.Tag}({t.Count})"))}].");
+
+        var resIgnorePua = DetectionClassifier.Evaluate(detections, null, 5, 1, puaOnly);
+        Assert(resIgnorePua.EffectiveMaliciousCount == 3 && resIgnorePua.IgnoredCount == 2,
+            "Ignoring PUA must subtract 2 malicious PUA detections.");
+        Assert(resIgnorePua.IgnoredTags.Count == 1 && resIgnorePua.IgnoredTags[0].Tag == "PUA" && resIgnorePua.IgnoredTags[0].Count == 2,
+            "IgnoredTags should record PUA (2).");
+
+        // Details column formatting
+        var rec = new ScanRecord
+        {
+            Verdict = ScanVerdict.Unsafe,
+            MaliciousCount = 3,
+            SuspiciousCount = 1,
+            TotalEngines = 70,
+            DetectionNames = ["AV1: Trojan.Win32.Foo"],
+            DetectionTags = resIgnorePua.ActiveTags,
+            IgnoredCount = resIgnorePua.IgnoredCount,
+            IgnoredTags = resIgnorePua.IgnoredTags,
+            FromCache = true,
+            Summary = "UNSAFE: 3/70 malicious (cached, 2 ignored)"
+        };
+        string details = DetectionClassifier.FormatDetailsColumn(rec);
+        Assert(details == "Trojan (3), Heuristic (1) · Ignored: PUA (2) · Cached",
+            $"Unexpected formatted Details column: '{details}'.");
+
+        var unknownRec = new ScanRecord
+        {
+            Verdict = ScanVerdict.Unknown,
+            Summary = "Unknown to VirusTotal; not uploaded per policy."
+        };
+        Assert(DetectionClassifier.FormatDetailsColumn(unknownRec) == "Not on VirusTotal (not uploaded per policy)",
+            $"Unexpected Unknown Details: '{DetectionClassifier.FormatDetailsColumn(unknownRec)}'.");
+
+        var cleanCached = new ScanRecord
+        {
+            Verdict = ScanVerdict.Clean,
+            TotalEngines = 72,
+            FromCache = true,
+            Summary = "Clean: 0/72 detections (cached)"
+        };
+        Assert(DetectionClassifier.FormatDetailsColumn(cleanCached) == "No detections · Cached",
+            $"Unexpected Clean Details: '{DetectionClassifier.FormatDetailsColumn(cleanCached)}'.");
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestScanEngineIgnoreCategoriesAndCacheReevaluation()
+    {
+        string tempDir = CreateTempDir();
+        string dataDir = Path.Combine(tempDir, "Data");
+        try
+        {
+            var paths = new AppPaths(dataDir, Path.Combine(tempDir, "UpdateStaging"));
+            var logger = new AppLogger(paths);
+            var settingsStore = new SettingsStore(paths, logger);
+            var settings = new AppSettings
+            {
+                WatchedDirectories = [],
+                UploadPolicy = UploadPolicy.HashLookupOnly,
+                EnableCirclHashlookup = false,
+                MaliciousThreshold = 2,
+                MaxRequestsPerMinute = 100
+            };
+            SettingsStore.SetApiKey(settings, "vt-test-key");
+            settingsStore.Save(settings);
+
+            var history = new HistoryAndCacheStore(paths, logger);
+            var limiter = new RateLimiter(100);
+
+            string puaFile = Path.Combine(tempDir, "pua-tool.exe");
+            string mixedFile = Path.Combine(tempDir, "mixed-tool.exe");
+            await File.WriteAllBytesAsync(puaFile, [0x4D, 0x5A, 0x01, 0x02]);
+            await File.WriteAllBytesAsync(mixedFile, [0x4D, 0x5A, 0x03, 0x04]);
+
+            string puaHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(puaFile)));
+            string mixedHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(mixedFile)));
+
+            int vtLookupCalls = 0;
+            var handler = new MockHttpHandler((req, _) =>
+            {
+                vtLookupCalls++;
+                string path = req.RequestUri!.AbsolutePath;
+                if (path.EndsWith(puaHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse(HttpStatusCode.OK, MakeFileReportJson(2, 0, 68, 0,
+                        ("VendorA", "malicious", "PUA.Win32.Offer"),
+                        ("VendorB", "malicious", "PUP.Optional.Helper")));
+                }
+
+                if (path.EndsWith(mixedHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse(HttpStatusCode.OK, MakeFileReportJson(4, 0, 66, 0,
+                        ("VendorA", "malicious", "Trojan.Win32.Bad"),
+                        ("VendorB", "malicious", "Trojan.Generic"),
+                        ("VendorC", "malicious", "PUA.Win32.Offer"),
+                        ("VendorD", "malicious", "PUP.Optional.Helper")));
+                }
+
+                return JsonResponse(HttpStatusCode.NotFound, "{}");
+            });
+
+            using var vtClient = new VirusTotalClient(limiter, logger, new HttpClient(handler));
+            using var engine = new ScanEngine(settingsStore, history, limiter, vtClient, logger);
+
+            var tcs = new TaskCompletionSource<ScanRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engine.ScanCompleted += rec => tcs.TrySetResult(rec);
+            engine.Start();
+
+            // 1. Scan PUA file with IgnorePua = false -> Unsafe (2/70)
+            engine.EnqueueFile(puaFile, manual: true);
+            ScanRecord r1 = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(r1.Verdict == ScanVerdict.Unsafe && r1.MaliciousCount == 2 && r1.IgnoredCount == 0,
+                $"Expected Unsafe 2/70 with IgnorePua=false, got {r1.Verdict} {r1.MaliciousCount} (ignored={r1.IgnoredCount}).");
+            Assert(vtLookupCalls == 1, "Expected 1 VT lookup call.");
+
+            // 2. Enable IgnorePua and re-enqueue -> served from cache, re-evaluated to Clean with IgnoredCount=2
+            settings.DetectionIgnore = new DetectionIgnoreSettings { IgnorePua = true };
+            engine.ApplySettings(settings);
+            tcs = new TaskCompletionSource<ScanRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engine.EnqueueFile(puaFile, manual: true);
+            ScanRecord r2 = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(r2.FromCache && r2.Verdict == ScanVerdict.Clean && r2.MaliciousCount == 0 && r2.IgnoredCount == 2,
+                $"Expected cached Clean with IgnoredCount=2, got FromCache={r2.FromCache}, {r2.Verdict}, Mal={r2.MaliciousCount}, Ign={r2.IgnoredCount}.");
+            Assert(r2.IgnoredTags.Count == 1 && r2.IgnoredTags[0].Tag == "PUA" && r2.IgnoredTags[0].Count == 2,
+                "Expected IgnoredTags=[PUA(2)].");
+            Assert(vtLookupCalls == 1, "Cache re-evaluation must not make an extra VT call.");
+
+            // 3. Scan mixed file (2 Trojan + 2 PUA) with IgnorePua = true -> Unsafe with 2 active Trojan + 2 ignored PUA
+            tcs = new TaskCompletionSource<ScanRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engine.EnqueueFile(mixedFile, manual: true);
+            ScanRecord r3 = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(r3.Verdict == ScanVerdict.Unsafe && r3.MaliciousCount == 2 && r3.IgnoredCount == 2,
+                $"Expected Unsafe Mal=2 Ign=2 for mixed file, got {r3.Verdict} Mal={r3.MaliciousCount} Ign={r3.IgnoredCount}.");
+            Assert(r3.DetectionTags.Count == 1 && r3.DetectionTags[0].Tag == "Trojan" && r3.DetectionTags[0].Count == 2,
+                "Expected DetectionTags=[Trojan(2)].");
+            Assert(r3.IgnoredTags.Count == 1 && r3.IgnoredTags[0].Tag == "PUA" && r3.IgnoredTags[0].Count == 2,
+                "Expected IgnoredTags=[PUA(2)].");
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    private static async Task TestBulkManualUploadAllUnknown()
+    {
+        string tempDir = CreateTempDir();
+        string dataDir = Path.Combine(tempDir, "Data");
+        try
+        {
+            var paths = new AppPaths(dataDir, Path.Combine(tempDir, "UpdateStaging"));
+            var logger = new AppLogger(paths);
+            var settingsStore = new SettingsStore(paths, logger);
+            var settings = new AppSettings
+            {
+                WatchedDirectories = [],
+                UploadPolicy = UploadPolicy.HashLookupOnly,
+                EnableCirclHashlookup = false,
+                MaxRequestsPerMinute = 100
+            };
+            settingsStore.Save(settings);
+
+            var history = new HistoryAndCacheStore(paths, logger);
+            var limiter = new RateLimiter(100);
+
+            string fileA = Path.Combine(tempDir, "unknownA.exe");
+            string fileB = Path.Combine(tempDir, "unknownB.exe");
+            string resolvedFile = Path.Combine(tempDir, "resolved.exe");
+            string emptyFile = Path.Combine(tempDir, "empty.exe");
+            string missingFile = Path.Combine(tempDir, "missing.exe");
+            await File.WriteAllBytesAsync(fileA, [1, 2, 3, 4]);
+            await File.WriteAllBytesAsync(fileB, [5, 6, 7, 8]);
+            await File.WriteAllBytesAsync(resolvedFile, [9, 10, 11, 12]);
+            await File.WriteAllBytesAsync(emptyFile, []);
+
+            // Add history records (newest inserted at index 0)
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = resolvedFile, FileName = "resolved.exe", Verdict = ScanVerdict.Unknown, ScannedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5) });
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = resolvedFile, FileName = "resolved.exe", Verdict = ScanVerdict.Clean, ScannedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1) });
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = fileA, FileName = "unknownA.exe", Verdict = ScanVerdict.Unknown });
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = fileA, FileName = "unknownA.exe", Verdict = ScanVerdict.Unknown }); // duplicate
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = fileB, FileName = "unknownB.exe", Verdict = ScanVerdict.Unknown });
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = emptyFile, FileName = "empty.exe", Verdict = ScanVerdict.Unknown });
+            history.AddOrUpdateScanRecord(new ScanRecord { FilePath = missingFile, FileName = "missing.exe", Verdict = ScanVerdict.Unknown });
+
+            var handler = new MockHttpHandler((req, _) =>
+            {
+                if (req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath.EndsWith("/files"))
+                {
+                    return JsonResponse(HttpStatusCode.OK, """{"data":{"type":"analysis","id":"bulk-analysis-1"}}""");
+                }
+
+                if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/analyses/bulk-analysis-1"))
+                {
+                    return JsonResponse(HttpStatusCode.OK, MakeAnalysisReportJson("completed", 0, 0, 70, 0));
+                }
+
+                return JsonResponse(HttpStatusCode.NotFound, "{}");
+            });
+
+            using var vtClient = new VirusTotalClient(
+                limiter,
+                logger,
+                new HttpClient(handler),
+                initialAnalysisDelay: TimeSpan.FromMilliseconds(5),
+                analysisPollInterval: TimeSpan.FromMilliseconds(5),
+                rateLimitFallbackDelay: TimeSpan.FromMilliseconds(15));
+            using var engine = new ScanEngine(settingsStore, history, limiter, vtClient, logger);
+
+            var latestUnknown = engine.GetLatestUnknownRecords();
+            Assert(latestUnknown.Count == 4, $"Expected 4 unique Unknown records (excluding resolved.exe and duplicate), got {latestUnknown.Count}.");
+
+            // Without API key -> MissingApiKey = true
+            BulkUploadResult noKeyRes = engine.ManualUploadAllUnknown();
+            Assert(noKeyRes.MissingApiKey && noKeyRes.QueuedCount == 0, "Expected MissingApiKey when no API key is configured.");
+
+            // With API key -> queue fileA & fileB, skip missing & empty
+            SettingsStore.SetApiKey(settings, "vt-test-key");
+            engine.ApplySettings(settings);
+            BulkUploadResult res = engine.ManualUploadAllUnknown();
+            Assert(!res.MissingApiKey && res.QueuedCount == 2 && res.SkippedMissingCount == 1 && res.SkippedEmptyCount == 1 && res.SkippedTooLargeCount == 0,
+                $"Unexpected BulkUploadResult: {res}");
+
+            var queueSnapshot = engine.GetQueueSnapshot();
+            Assert(queueSnapshot.Count == 2 && queueSnapshot.All(q => q.ForceUpload && q.ForceVirusTotal),
+                "Both eligible files should be queued with ForceUpload and ForceVirusTotal.");
+
+            // Calling again while already queued reports AlreadyQueuedCount == 2
+            BulkUploadResult secondRes = engine.ManualUploadAllUnknown();
+            Assert(secondRes.QueuedCount == 0 && secondRes.AlreadyQueuedCount == 2,
+                $"Expected AlreadyQueuedCount=2 on duplicate call, got {secondRes}");
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
     }
 }

@@ -32,6 +32,7 @@ public sealed class VtReportResult
     public int HarmlessCount { get; init; }
     public int TotalEngines => MaliciousCount + SuspiciousCount + UndetectedCount + HarmlessCount;
     public List<string> DetectionNames { get; init; } = [];
+    public List<EngineDetection> EngineDetections { get; init; } = [];
     public string ErrorMessage { get; init; } = string.Empty;
     public int ApiCallsMade { get; init; }
 }
@@ -663,7 +664,7 @@ public sealed class VirusTotalClient : IDisposable
                 _filePath,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                FileShare.ReadWrite | FileShare.Delete,
                 bufferSize,
                 useAsync: true);
 
@@ -784,6 +785,7 @@ public sealed class VirusTotalClient : IDisposable
 
         var maliciousNames = new List<string>();
         var suspiciousNames = new List<string>();
+        var engineDetections = new List<EngineDetection>();
 
         if (attributes.TryGetProperty(resultsProperty, out var resultsEl) && resultsEl.ValueKind == JsonValueKind.Object)
         {
@@ -802,11 +804,23 @@ public sealed class VirusTotalClient : IDisposable
                 {
                     string label = ReadResultString(engineProp.Value, "malicious");
                     maliciousNames.Add($"{engineProp.Name}: {label}");
+                    engineDetections.Add(new EngineDetection
+                    {
+                        Engine = engineProp.Name,
+                        Category = "malicious",
+                        Result = label
+                    });
                 }
                 else if (string.Equals(category, "suspicious", StringComparison.OrdinalIgnoreCase))
                 {
                     string label = ReadResultString(engineProp.Value, "suspicious");
                     suspiciousNames.Add($"{engineProp.Name}: {label}");
+                    engineDetections.Add(new EngineDetection
+                    {
+                        Engine = engineProp.Name,
+                        Category = "suspicious",
+                        Result = label
+                    });
                 }
             }
         }
@@ -824,6 +838,7 @@ public sealed class VirusTotalClient : IDisposable
             UndetectedCount = undetected,
             HarmlessCount = harmless,
             DetectionNames = topDetections,
+            EngineDetections = engineDetections,
             ApiCallsMade = apiCalls
         };
     }
@@ -853,6 +868,7 @@ public sealed class VirusTotalClient : IDisposable
         UndetectedCount = source.UndetectedCount,
         HarmlessCount = source.HarmlessCount,
         DetectionNames = source.DetectionNames,
+        EngineDetections = source.EngineDetections,
         ErrorMessage = source.ErrorMessage,
         ApiCallsMade = apiCalls
     };
