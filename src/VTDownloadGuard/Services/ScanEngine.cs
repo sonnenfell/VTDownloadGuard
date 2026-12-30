@@ -1304,6 +1304,7 @@ public sealed class ScanEngine : IDisposable
         }
 
         // 2. Check secondary trusted hash lookup services before consuming VirusTotal quota.
+        SecondaryLookupResult? flaggedSecondaryResult = null;
         if (!item.ForceUpload
             && !item.ForceVirusTotal
             && SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, item.RiskCategory))
@@ -1315,15 +1316,8 @@ public sealed class ScanEngine : IDisposable
                 stage => SetActiveState(fileName, stage),
                 ct).ConfigureAwait(false);
 
-            if (secondaryResult.Outcome is SecondaryLookupOutcome.Clean or SecondaryLookupOutcome.LowRisk or SecondaryLookupOutcome.Malicious)
+            if (secondaryResult.Outcome == SecondaryLookupOutcome.Clean)
             {
-                ScanVerdict verdict = secondaryResult.Outcome switch
-                {
-                    SecondaryLookupOutcome.Malicious => ScanVerdict.Unsafe,
-                    SecondaryLookupOutcome.LowRisk => ScanVerdict.LowRisk,
-                    _ => ScanVerdict.Clean
-                };
-
                 string reportUrl = string.IsNullOrWhiteSpace(secondaryResult.ReportUrl)
                     ? vtUrl
                     : secondaryResult.ReportUrl;
@@ -1360,7 +1354,7 @@ public sealed class ScanEngine : IDisposable
                     FileName = fileName,
                     Sha256 = sha256,
                     FileSizeBytes = fileSize,
-                    Verdict = verdict,
+                    Verdict = ScanVerdict.Clean,
                     MaliciousCount = classified.EffectiveMaliciousCount,
                     SuspiciousCount = 0,
                     TotalEngines = secondaryResult.TotalEngines,
@@ -1378,7 +1372,39 @@ public sealed class ScanEngine : IDisposable
                     SignerName = item.SignerName,
                     FromCache = false,
                     Uploaded = false,
-                    Acknowledged = verdict != ScanVerdict.Unsafe
+                    Acknowledged = true
+                });
+                return;
+            }
+
+            if (secondaryResult.Outcome is SecondaryLookupOutcome.LowRisk or SecondaryLookupOutcome.Malicious)
+            {
+                // Always escalate flagged secondary hits to VirusTotal for verification/analysis.
+                flaggedSecondaryResult = secondaryResult;
+            }
+            else if (SecondaryHashLookupService.ShouldSkipVirusTotalOnSecondaryMiss(settings, item.RiskCategory))
+            {
+                _historyStore.RecordSecondarySavedCall();
+                PublishScanRecord(new ScanRecord
+                {
+                    FilePath = item.FilePath,
+                    FileName = fileName,
+                    Sha256 = sha256,
+                    FileSizeBytes = fileSize,
+                    Verdict = ScanVerdict.Clean,
+                    MaliciousCount = 0,
+                    SuspiciousCount = 0,
+                    TotalEngines = 0,
+                    Summary = "Not flagged by secondary services (VirusTotal skipped for lower-risk file)",
+                    VirusTotalUrl = vtUrl,
+                    ReportUrl = vtUrl,
+                    SourceService = "Secondary Policy",
+                    RiskCategory = item.RiskCategory,
+                    RiskReason = item.RiskReason,
+                    SignerName = item.SignerName,
+                    FromCache = false,
+                    Uploaded = false,
+                    Acknowledged = true
                 });
                 return;
             }
@@ -1388,6 +1414,12 @@ public sealed class ScanEngine : IDisposable
         string apiKey = SettingsStore.GetDecryptedApiKey(settings);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
+            if (flaggedSecondaryResult is not null)
+            {
+                PublishSecondaryFallback(item, sha256, fileSize, vtUrl, flaggedSecondaryResult, settings);
+                return;
+            }
+
             PublishScanRecord(new ScanRecord
             {
                 FilePath = item.FilePath,
@@ -1421,6 +1453,17 @@ public sealed class ScanEngine : IDisposable
 
             if (lookupResult.Outcome != VtOutcome.NotFound)
             {
+                if (flaggedSecondaryResult is not null)
+                {
+                    if (lookupResult.Outcome == VtOutcome.AuthError)
+                    {
+                        ApiAuthFailed?.Invoke(lookupResult.ErrorMessage);
+                    }
+
+                    PublishSecondaryFallback(item, sha256, fileSize, vtUrl, flaggedSecondaryResult, settings);
+                    return;
+                }
+
                 HandleFailureOutcome(item, sha256, fileSize, vtUrl, lookupResult);
                 return;
             }
@@ -1428,6 +1471,12 @@ public sealed class ScanEngine : IDisposable
             bool allowUpload = SettingsStore.ShouldUploadFile(settings, item.FilePath, fileSize);
             if (!allowUpload)
             {
+                if (flaggedSecondaryResult is not null)
+                {
+                    PublishSecondaryFallback(item, sha256, fileSize, vtUrl, flaggedSecondaryResult, settings);
+                    return;
+                }
+
                 _historyStore.UpsertCacheEntry(new HashCacheEntry
                 {
                     Sha256 = sha256,
@@ -1471,6 +1520,17 @@ public sealed class ScanEngine : IDisposable
             return;
         }
 
+        if (flaggedSecondaryResult is not null)
+        {
+            if (uploadResult.Outcome == VtOutcome.AuthError)
+            {
+                ApiAuthFailed?.Invoke(uploadResult.ErrorMessage);
+            }
+
+            PublishSecondaryFallback(item, sha256, fileSize, vtUrl, flaggedSecondaryResult, settings);
+            return;
+        }
+
         if (uploadResult.Outcome == VtOutcome.TimedOut)
         {
             PublishScanRecord(new ScanRecord
@@ -1494,6 +1554,76 @@ public sealed class ScanEngine : IDisposable
         }
 
         HandleFailureOutcome(item, sha256, fileSize, vtUrl, uploadResult, uploaded: true);
+    }
+
+    private void PublishSecondaryFallback(
+        QueuedScanItem item,
+        string sha256,
+        long fileSize,
+        string vtUrl,
+        SecondaryLookupResult secondaryResult,
+        AppSettings settings)
+    {
+        ScanVerdict verdict = secondaryResult.Outcome == SecondaryLookupOutcome.Malicious
+            ? ScanVerdict.Unsafe
+            : ScanVerdict.LowRisk;
+
+        string reportUrl = string.IsNullOrWhiteSpace(secondaryResult.ReportUrl)
+            ? vtUrl
+            : secondaryResult.ReportUrl;
+
+        int rawMalicious = secondaryResult.RawMaliciousCount > 0
+            ? secondaryResult.RawMaliciousCount
+            : secondaryResult.MaliciousCount;
+
+        DetectionClassificationResult classified = DetectionClassifier.Evaluate(
+            secondaryResult.EngineDetections,
+            secondaryResult.DetectionNames,
+            rawMalicious,
+            0,
+            settings.DetectionIgnore);
+
+        _historyStore.UpsertCacheEntry(new HashCacheEntry
+        {
+            Sha256 = sha256,
+            CachedAtUtc = DateTimeOffset.UtcNow,
+            MaliciousCount = rawMalicious,
+            SuspiciousCount = 0,
+            TotalEngines = secondaryResult.TotalEngines,
+            DetectionNames = [.. secondaryResult.DetectionNames],
+            EngineDetections = [.. secondaryResult.EngineDetections],
+            WasFoundOnVirusTotal = false,
+            SourceService = secondaryResult.ServiceName,
+            SummaryNote = secondaryResult.Summary,
+            ReportUrl = reportUrl
+        });
+
+        PublishScanRecord(new ScanRecord
+        {
+            FilePath = item.FilePath,
+            FileName = Path.GetFileName(item.FilePath),
+            Sha256 = sha256,
+            FileSizeBytes = fileSize,
+            Verdict = verdict,
+            MaliciousCount = classified.EffectiveMaliciousCount,
+            SuspiciousCount = 0,
+            TotalEngines = secondaryResult.TotalEngines,
+            DetectionNames = [.. classified.ActiveDetectionNames],
+            EngineDetections = [.. secondaryResult.EngineDetections],
+            DetectionTags = [.. classified.ActiveTags],
+            IgnoredCount = classified.IgnoredCount,
+            IgnoredTags = [.. classified.IgnoredTags],
+            Summary = secondaryResult.Summary,
+            VirusTotalUrl = vtUrl,
+            ReportUrl = reportUrl,
+            SourceService = secondaryResult.ServiceName,
+            RiskCategory = item.RiskCategory,
+            RiskReason = item.RiskReason,
+            SignerName = item.SignerName,
+            FromCache = false,
+            Uploaded = false,
+            Acknowledged = verdict != ScanVerdict.Unsafe
+        });
     }
 
     private void RecordFoundResult(

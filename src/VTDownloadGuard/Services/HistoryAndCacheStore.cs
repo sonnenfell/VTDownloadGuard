@@ -288,6 +288,16 @@ public sealed class HistoryAndCacheStore
         }
     }
 
+    public void RecordSecondarySavedCall()
+    {
+        lock (_sync)
+        {
+            ResetDailyQuotaIfNeededLocked();
+            _cacheData.DailySecondarySavedCalls++;
+            SaveCacheLocked();
+        }
+    }
+
     public DailyUsageSnapshot GetDailyUsageSnapshot()
     {
         lock (_sync)

@@ -85,12 +85,21 @@ public sealed class SecondaryHashLookupService : IDisposable
             return false;
         }
 
-        if (settings.SecondaryLookupsLowerRiskOnly)
+        if (settings.AlwaysUseVirusTotalForHighRisk
+            && riskCategory is FileRiskCategory.Critical or FileRiskCategory.High)
         {
-            return riskCategory is FileRiskCategory.Low or FileRiskCategory.Trusted;
+            return false;
         }
 
         return true;
+    }
+
+    public static bool ShouldSkipVirusTotalOnSecondaryMiss(AppSettings settings, FileRiskCategory riskCategory)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return settings.SecondaryLookupsLowerRiskOnly
+            && riskCategory is FileRiskCategory.Low or FileRiskCategory.Trusted
+            && ShouldUseSecondaryLookups(settings, riskCategory);
     }
 
     public IReadOnlyList<SecondaryServiceStats> GetServiceStatuses(AppSettings settings)
@@ -167,33 +176,36 @@ public sealed class SecondaryHashLookupService : IDisposable
 
         string normalizedHash = sha256.Trim().ToLowerInvariant();
 
-        // 1. MalwareBazaar (verified threat feed)
-        string mbKey = SettingsStore.GetDecryptedMalwareBazaarApiKey(settings);
-        if (settings.EnableMalwareBazaar && !string.IsNullOrWhiteSpace(mbKey))
-        {
-            onStage?.Invoke("Checking MalwareBazaar...");
-            var mbResult = await QueryMalwareBazaarAsync(normalizedHash, mbKey, ct).ConfigureAwait(false);
-            if (mbResult.Outcome == SecondaryLookupOutcome.Malicious)
-            {
-                _historyStore.RecordSecondaryRequest(MalwareBazaarServiceName, savedVtCall: true);
-                return mbResult;
-            }
-
-            _historyStore.RecordSecondaryRequest(MalwareBazaarServiceName, savedVtCall: false);
-        }
-
-        // 2. CIRCL Hashlookup (free NSRL known-good / known-malicious index)
+        // 1. CIRCL Hashlookup (free NSRL known-good / known-malicious index, no daily quota)
         if (settings.EnableCirclHashlookup)
         {
             onStage?.Invoke("Checking CIRCL Hashlookup...");
             var circlResult = await QueryCirclAsync(normalizedHash, ct).ConfigureAwait(false);
-            if (circlResult.Outcome is SecondaryLookupOutcome.Clean or SecondaryLookupOutcome.Malicious)
+            if (circlResult.Outcome == SecondaryLookupOutcome.Clean)
             {
                 _historyStore.RecordSecondaryRequest(CirclServiceName, savedVtCall: true);
                 return circlResult;
             }
 
+            // Malicious matches escalate to VirusTotal, so they do not save a VT call.
             _historyStore.RecordSecondaryRequest(CirclServiceName, savedVtCall: false);
+            if (circlResult.Outcome == SecondaryLookupOutcome.Malicious)
+            {
+                return circlResult;
+            }
+        }
+
+        // 2. MalwareBazaar (verified threat feed with generous free Auth-Key limit)
+        string mbKey = SettingsStore.GetDecryptedMalwareBazaarApiKey(settings);
+        if (settings.EnableMalwareBazaar && !string.IsNullOrWhiteSpace(mbKey))
+        {
+            onStage?.Invoke("Checking MalwareBazaar...");
+            var mbResult = await QueryMalwareBazaarAsync(normalizedHash, mbKey, ct).ConfigureAwait(false);
+            _historyStore.RecordSecondaryRequest(MalwareBazaarServiceName, savedVtCall: false);
+            if (mbResult.Outcome == SecondaryLookupOutcome.Malicious)
+            {
+                return mbResult;
+            }
         }
 
         // 3. OPSWAT MetaDefender Cloud
@@ -202,13 +214,18 @@ public sealed class SecondaryHashLookupService : IDisposable
         {
             onStage?.Invoke("Checking OPSWAT MetaDefender...");
             var mdResult = await QueryMetaDefenderAsync(normalizedHash, mdKey, settings.MaliciousThreshold, riskCategory, settings.DetectionIgnore, ct).ConfigureAwait(false);
-            if (mdResult.Outcome is SecondaryLookupOutcome.Clean or SecondaryLookupOutcome.LowRisk or SecondaryLookupOutcome.Malicious)
+            if (mdResult.Outcome == SecondaryLookupOutcome.Clean)
             {
                 _historyStore.RecordSecondaryRequest(MetaDefenderServiceName, savedVtCall: true);
                 return mdResult;
             }
 
+            // Flagged matches escalate to VirusTotal, so they do not save a VT call.
             _historyStore.RecordSecondaryRequest(MetaDefenderServiceName, savedVtCall: false);
+            if (mdResult.Outcome is SecondaryLookupOutcome.LowRisk or SecondaryLookupOutcome.Malicious)
+            {
+                return mdResult;
+            }
         }
 
         return new SecondaryLookupResult { Outcome = SecondaryLookupOutcome.NotFound };

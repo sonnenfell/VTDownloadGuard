@@ -68,6 +68,7 @@ internal static class Program
             ("Priority queue ordering, promote, remove, and clear", TestPriorityQueueOrdering),
             ("Manual folder scanning recursively queues filtered files in priority order", TestManualFolderQueueing),
             ("Secondary short-circuit end-to-end saves VT quota", TestSecondaryShortCircuitEndToEnd),
+            ("Secondary escalation, High Risk VT bypass, and lower-risk-only policy", TestSecondaryEscalationAndScreeningScope),
             ("ScanEngine + DirectoryWatcherManager + FileStabilizer end-to-end", TestEndToEndScanning),
             ("TrayIconFactory loads AppIcon and renders all status shields", TestTrayIconFactory),
             ("ModernThresholdSlider guidance, colors, and clean text", TestThresholdSlider),
@@ -216,12 +217,14 @@ internal static class Program
             Assert(!string.IsNullOrWhiteSpace(expectedDownloads), "Default Downloads directory should resolve.");
             Assert(defaults.WatchedDirectories.Any(d => d.Path.Equals(expectedDownloads, StringComparison.OrdinalIgnoreCase)),
                 "Default Downloads directory missing.");
-            Assert(defaults.MaliciousThreshold == 2, "Default MaliciousThreshold must be 2.");
+            Assert(defaults.MaliciousThreshold == 3, "Default MaliciousThreshold must be 3.");
+            Assert(defaults.DetectionIgnore.MatchesDefaults(), "Default DetectionIgnore must enable PUA/PUP and Not-a-virus only.");
             Assert(defaults.UploadPolicy == UploadPolicy.ExecutablesAndScriptsOnly, "Default UploadPolicy mismatch.");
             Assert(defaults.FilterMode == FileFilterMode.ExecutablesScriptsAndArchives, "Default FilterMode mismatch.");
             Assert(defaults.EnableCirclHashlookup, "CIRCL Hashlookup should be enabled by default.");
             Assert(!defaults.EnableMetaDefender, "MetaDefender should be disabled by default.");
             Assert(!defaults.EnableMalwareBazaar, "MalwareBazaar should be disabled by default.");
+            Assert(defaults.AlwaysUseVirusTotalForHighRisk, "AlwaysUseVirusTotalForHighRisk should be true by default.");
             Assert(!defaults.SecondaryLookupsLowerRiskOnly, "SecondaryLookupsLowerRiskOnly should be false by default.");
             Assert(defaults.ThemeMode == AppThemeMode.System, "Default ThemeMode should be System.");
             Assert(!defaults.OnboardingCompleted, "OnboardingCompleted should default to false.");
@@ -235,6 +238,7 @@ internal static class Program
             SettingsStore.SetMalwareBazaarApiKey(defaults, "mb-secret-key");
             defaults.EnableMetaDefender = true;
             defaults.EnableMalwareBazaar = true;
+            defaults.AlwaysUseVirusTotalForHighRisk = false;
             defaults.SecondaryLookupsLowerRiskOnly = true;
             defaults.ThemeMode = AppThemeMode.Dark;
             defaults.OnboardingCompleted = true;
@@ -249,7 +253,7 @@ internal static class Program
             Assert(SettingsStore.GetDecryptedApiKey(reloaded) == "my-secret-vt-key", "Decrypted VT API key mismatch.");
             Assert(SettingsStore.GetDecryptedMetaDefenderApiKey(reloaded) == "md-secret-key", "Decrypted MetaDefender key mismatch.");
             Assert(SettingsStore.GetDecryptedMalwareBazaarApiKey(reloaded) == "mb-secret-key", "Decrypted MalwareBazaar key mismatch.");
-            Assert(reloaded.EnableMetaDefender && reloaded.EnableMalwareBazaar && reloaded.SecondaryLookupsLowerRiskOnly,
+            Assert(reloaded.EnableMetaDefender && reloaded.EnableMalwareBazaar && !reloaded.AlwaysUseVirusTotalForHighRisk && reloaded.SecondaryLookupsLowerRiskOnly,
                 "Secondary service flags should persist.");
             Assert(reloaded.ThemeMode == AppThemeMode.Dark, "ThemeMode should persist.");
             Assert(reloaded.OnboardingCompleted, "OnboardingCompleted should persist.");
@@ -438,9 +442,23 @@ internal static class Program
             var logger = new AppLogger(paths);
             var history = new HistoryAndCacheStore(paths, logger);
 
+            var callOrder = new List<string>();
             var handler = new MockHttpHandler((req, _) =>
             {
                 string url = req.RequestUri!.ToString();
+                if (url.Contains("hashlookup.circl.lu/lookup/sha256/"))
+                {
+                    callOrder.Add("CIRCL");
+                }
+                else if (url.Contains("mb-api.abuse.ch"))
+                {
+                    callOrder.Add("MalwareBazaar");
+                }
+                else if (url.Contains("api.metadefender.com"))
+                {
+                    callOrder.Add("MetaDefender");
+                }
+
                 if (url.Contains("hashlookup.circl.lu/lookup/sha256/circlclean"))
                 {
                     return JsonResponse(HttpStatusCode.OK, """{"FileName":"calc.exe","hashlookup:trust":92,"ProductCode":{"ProductName":"Windows"}}""");
@@ -483,26 +501,49 @@ internal static class Program
             SettingsStore.SetMetaDefenderApiKey(settings, "md-key");
             settings.EnableMalwareBazaar = true;
             SettingsStore.SetMalwareBazaarApiKey(settings, "mb-key");
-            settings.SecondaryLookupsLowerRiskOnly = true;
+            settings.AlwaysUseVirusTotalForHighRisk = true;
+            settings.SecondaryLookupsLowerRiskOnly = false;
 
             Assert(!SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Critical),
-                "Lower-risk-only must skip Critical.");
+                "AlwaysUseVirusTotalForHighRisk must skip secondary lookups for Critical.");
             Assert(!SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.High),
-                "Lower-risk-only must skip High.");
-            Assert(!SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Medium),
-                "Lower-risk-only must skip Medium.");
+                "AlwaysUseVirusTotalForHighRisk must skip secondary lookups for High.");
+            Assert(SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Medium),
+                "Medium risk should use secondary lookups first.");
             Assert(SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Low),
-                "Lower-risk-only must allow Low.");
+                "Low risk should use secondary lookups first.");
             Assert(SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Trusted),
-                "Lower-risk-only must allow Trusted.");
+                "Trusted risk should use secondary lookups first.");
+            Assert(!SecondaryHashLookupService.ShouldSkipVirusTotalOnSecondaryMiss(settings, FileRiskCategory.Low),
+                "Default behavior must NOT skip VT on secondary miss.");
 
-            settings.SecondaryLookupsLowerRiskOnly = false;
+            settings.AlwaysUseVirusTotalForHighRisk = false;
             Assert(SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.High),
-                "When SecondaryLookupsLowerRiskOnly=false, High risk should use secondary lookup.");
+                "When AlwaysUseVirusTotalForHighRisk=false, High risk should use secondary lookup.");
+            Assert(SecondaryHashLookupService.ShouldUseSecondaryLookups(settings, FileRiskCategory.Critical),
+                "When AlwaysUseVirusTotalForHighRisk=false, Critical risk should use secondary lookup.");
 
+            settings.SecondaryLookupsLowerRiskOnly = true;
+            Assert(SecondaryHashLookupService.ShouldSkipVirusTotalOnSecondaryMiss(settings, FileRiskCategory.Low),
+                "Lower-risk-only skips VT on secondary miss for Low.");
+            Assert(SecondaryHashLookupService.ShouldSkipVirusTotalOnSecondaryMiss(settings, FileRiskCategory.Trusted),
+                "Lower-risk-only skips VT on secondary miss for Trusted.");
+            Assert(!SecondaryHashLookupService.ShouldSkipVirusTotalOnSecondaryMiss(settings, FileRiskCategory.Medium),
+                "Lower-risk-only must NOT skip VT on secondary miss for Medium.");
+
+            // Verify generous-rate-limit query order: CIRCL -> MalwareBazaar -> MetaDefender
+            callOrder.Clear();
+            var missRes = await service.LookupAsync("unknownhash", settings, FileRiskCategory.Low, null, CancellationToken.None);
+            Assert(missRes.Outcome == SecondaryLookupOutcome.NotFound, "Expected NotFound for unknownhash.");
+            Assert(callOrder.SequenceEqual(["CIRCL", "MalwareBazaar", "MetaDefender"]),
+                $"Expected query order [CIRCL, MalwareBazaar, MetaDefender], got [{string.Join(", ", callOrder)}].");
+
+            // CIRCL Clean short-circuits without querying MalwareBazaar or MetaDefender
+            callOrder.Clear();
             var circlClean = await service.LookupAsync("circlclean", settings, FileRiskCategory.Low, null, CancellationToken.None);
             Assert(circlClean.Outcome == SecondaryLookupOutcome.Clean && circlClean.ServiceName == SecondaryHashLookupService.CirclServiceName,
                 "Expected CIRCL clean.");
+            Assert(callOrder.SequenceEqual(["CIRCL"]), "CIRCL clean must short-circuit other secondary services.");
 
             var circlBad = await service.LookupAsync("circlbad", settings, FileRiskCategory.High, null, CancellationToken.None);
             Assert(circlBad.Outcome == SecondaryLookupOutcome.Malicious, "Expected CIRCL malicious.");
@@ -1034,6 +1075,7 @@ internal static class Program
             {
                 WatchedDirectories = [new WatchedDirectory { Path = watchDir, IncludeSubdirectories = true, Enabled = true }],
                 EnableCirclHashlookup = true,
+                AlwaysUseVirusTotalForHighRisk = false,
                 SecondaryLookupsLowerRiskOnly = false,
                 MaxRequestsPerMinute = 100
             };
@@ -1296,7 +1338,8 @@ internal static class Program
             try
             {
                 using var slider = new ModernThresholdSlider();
-                Assert(slider.Value == ModernThresholdSlider.RecommendedThreshold, "Default slider value must be 2.");
+                Assert(slider.Value == ModernThresholdSlider.RecommendedThreshold && slider.Value == 3,
+                    "Default slider value must be 3.");
                 slider.Value = 50;
                 Assert(slider.Value == ModernThresholdSlider.MaxThreshold, "Slider must clamp to max.");
                 slider.Value = 0;
@@ -1634,9 +1677,11 @@ internal static class Program
         s.UploadExtensions = [".bin"];
         s.ArchiveExtensions = [".tar"];
         s.MaliciousThreshold = 7;
+        s.DetectionIgnore = DetectionIgnoreSettings.CreateNone();
         s.MaxRequestsPerMinute = 30;
         s.MaxUploadSizeMb = 200;
         s.MaxHashSizeMb = 4096;
+        s.AlwaysUseVirusTotalForHighRisk = false;
         s.SecondaryLookupsLowerRiskOnly = true;
         s.EnableCirclHashlookup = false;
         s.EnableMetaDefender = true;
@@ -1654,9 +1699,11 @@ internal static class Program
         Assert(s.UploadExtensions.SequenceEqual(defaults.UploadExtensions), "UploadExtensions must reset to default.");
         Assert(s.ArchiveExtensions.SequenceEqual(defaults.ArchiveExtensions), "ArchiveExtensions must reset to default.");
         Assert(s.MaliciousThreshold == defaults.MaliciousThreshold, "MaliciousThreshold must reset to default.");
+        Assert(s.DetectionIgnore.MatchesDefaults(), "DetectionIgnore must reset to default (PUA/PUP + Not-a-virus).");
         Assert(s.MaxRequestsPerMinute == defaults.MaxRequestsPerMinute, "MaxRequestsPerMinute must reset to default.");
         Assert(s.MaxUploadSizeMb == defaults.MaxUploadSizeMb, "MaxUploadSizeMb must reset to default.");
         Assert(s.MaxHashSizeMb == defaults.MaxHashSizeMb, "MaxHashSizeMb must reset to default.");
+        Assert(s.AlwaysUseVirusTotalForHighRisk == defaults.AlwaysUseVirusTotalForHighRisk, "AlwaysUseVirusTotalForHighRisk must reset to default.");
         Assert(s.SecondaryLookupsLowerRiskOnly == defaults.SecondaryLookupsLowerRiskOnly, "SecondaryLookupsLowerRiskOnly must reset to default.");
         Assert(s.EnableCirclHashlookup == defaults.EnableCirclHashlookup, "EnableCirclHashlookup must reset to default.");
         Assert(s.EnableMetaDefender == defaults.EnableMetaDefender, "EnableMetaDefender must reset to default.");
@@ -1816,13 +1863,27 @@ internal static class Program
                     && !cleanDetails.Contains("Clean:", StringComparison.OrdinalIgnoreCase),
                     $"Unexpected clean Details cell: '{cleanDetails}'.");
 
-                // Toggle expandable ignore categories drawer in Settings
+                // Toggle expandable ignore categories drawer in Settings and verify default summary
                 form.SelectTab(4);
+                string defaultIgnoreSummary = form.GetIgnoreCategoriesSummaryForTest();
+                Assert(defaultIgnoreSummary.Contains("PUA / PUP", StringComparison.Ordinal)
+                    && defaultIgnoreSummary.Contains("Not-a-virus", StringComparison.Ordinal),
+                    $"Expected default ignore summary to include PUA / PUP and Not-a-virus, got '{defaultIgnoreSummary}'.");
                 Assert(!form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should start collapsed.");
                 form.ToggleIgnoreCategoriesForTest();
                 Assert(form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should expand on click.");
                 form.ToggleIgnoreCategoriesForTest();
                 Assert(!form.IsIgnoreCategoriesExpandedForTest(), "Ignore categories drawer should collapse on second click.");
+
+                // Verify lower-risk-only warning icon & red text toggle
+                var warnOff = form.GetLowerRiskOnlyWarningStateForTest();
+                Assert(!warnOff.Checked && !warnOff.WarningVisible && !warnOff.IsRed,
+                    "Lower-risk-only warning should start off with normal text and hidden triangle icon.");
+                form.SetLowerRiskOnlyForTest(true);
+                var warnOn = form.GetLowerRiskOnlyWarningStateForTest();
+                Assert(warnOn.Checked && warnOn.WarningVisible && warnOn.IsRed,
+                    "Lower-risk-only warning must show triangle icon and red text when enabled.");
+                form.SetLowerRiskOnlyForTest(false);
 
                 IReadOnlyList<string> expectedCardOrder =
                 [
@@ -2034,7 +2095,7 @@ internal static class Program
             new() { Engine = "AV5", Category = "malicious", Result = "PUP.Win32.Helper" },
             new() { Engine = "AV6", Category = "suspicious", Result = "HEUR:Suspicious.X" }
         };
-        var resNoIgnore = DetectionClassifier.Evaluate(detections, null, 5, 1, new DetectionIgnoreSettings());
+        var resNoIgnore = DetectionClassifier.Evaluate(detections, null, 5, 1, DetectionIgnoreSettings.CreateNone());
         Assert(resNoIgnore.EffectiveMaliciousCount == 5 && resNoIgnore.EffectiveSuspiciousCount == 1,
             "Counts should be unchanged with no ignores.");
         Assert(resNoIgnore.ActiveTags[0].Tag == "Trojan" && resNoIgnore.ActiveTags[0].Count == 3
@@ -2102,6 +2163,7 @@ internal static class Program
                 UploadPolicy = UploadPolicy.HashLookupOnly,
                 EnableCirclHashlookup = false,
                 MaliciousThreshold = 2,
+                DetectionIgnore = DetectionIgnoreSettings.CreateNone(),
                 MaxRequestsPerMinute = 100
             };
             SettingsStore.SetApiKey(settings, "vt-test-key");
@@ -2178,6 +2240,184 @@ internal static class Program
                 "Expected DetectionTags=[Trojan(2)].");
             Assert(r3.IgnoredTags.Count == 1 && r3.IgnoredTags[0].Tag == "PUA" && r3.IgnoredTags[0].Count == 2,
                 "Expected IgnoredTags=[PUA(2)].");
+        }
+        finally
+        {
+            CleanupDir(tempDir);
+        }
+    }
+
+    private static async Task TestSecondaryEscalationAndScreeningScope()
+    {
+        string tempDir = CreateTempDir();
+        string dataDir = Path.Combine(tempDir, "Data");
+        string gameDir = Path.Combine(tempDir, "Games", "Title");
+        Directory.CreateDirectory(gameDir);
+
+        try
+        {
+            var paths = new AppPaths(dataDir, Path.Combine(tempDir, "UpdateStaging"));
+            var logger = new AppLogger(paths);
+            var settingsStore = new SettingsStore(paths, logger);
+            var settings = new AppSettings
+            {
+                WatchedDirectories = [],
+                UploadPolicy = UploadPolicy.HashLookupOnly,
+                FilterMode = FileFilterMode.AllFiles,
+                EnableCirclHashlookup = true,
+                AlwaysUseVirusTotalForHighRisk = true,
+                SecondaryLookupsLowerRiskOnly = false,
+                MaliciousThreshold = 3,
+                MaxRequestsPerMinute = 100
+            };
+            SettingsStore.SetApiKey(settings, "vt-test-key");
+            settingsStore.Save(settings);
+
+            var history = new HistoryAndCacheStore(paths, logger);
+            var limiter = new RateLimiter(100);
+
+            string highRiskExe = Path.Combine(tempDir, "unsigned_installer.exe");
+            string flaggedArchive = Path.Combine(tempDir, "suspicious_pack.zip");
+            string flaggedFallbackArchive = Path.Combine(tempDir, "fallback_pack.zip");
+            string lowRiskAsset = Path.Combine(gameDir, "textures.pak");
+            await File.WriteAllBytesAsync(highRiskExe, Encoding.UTF8.GetBytes("HIGH_RISK_EXE"));
+            await File.WriteAllBytesAsync(flaggedArchive, Encoding.UTF8.GetBytes("FLAGGED_ZIP_VT_CONFIRMS"));
+            await File.WriteAllBytesAsync(flaggedFallbackArchive, Encoding.UTF8.GetBytes("FLAGGED_ZIP_VT_MISSES"));
+            await File.WriteAllBytesAsync(lowRiskAsset, Encoding.UTF8.GetBytes("LOW_RISK_GAME_ASSET"));
+
+            string highHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(highRiskExe)));
+            string flaggedHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(flaggedArchive)));
+            string fallbackHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(flaggedFallbackArchive)));
+            string lowHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(lowRiskAsset)));
+
+            var vtQueriedHashes = new ConcurrentBag<string>();
+            var circlQueriedHashes = new ConcurrentBag<string>();
+
+            var vtHandler = new MockHttpHandler((req, _) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path.EndsWith(highHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    vtQueriedHashes.Add(highHash);
+                    return JsonResponse(HttpStatusCode.OK, MakeFileReportJson(4, 0, 66, 0,
+                        ("AV1", "malicious", "Trojan.A"),
+                        ("AV2", "malicious", "Trojan.B"),
+                        ("AV3", "malicious", "Trojan.C"),
+                        ("AV4", "malicious", "Trojan.D")));
+                }
+
+                if (path.EndsWith(flaggedHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    vtQueriedHashes.Add(flaggedHash);
+                    return JsonResponse(HttpStatusCode.OK, MakeFileReportJson(5, 0, 65, 0,
+                        ("AV1", "malicious", "Trojan.Confirmed")));
+                }
+
+                if (path.EndsWith(fallbackHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    vtQueriedHashes.Add(fallbackHash);
+                    return JsonResponse(HttpStatusCode.NotFound, "{}");
+                }
+
+                if (path.EndsWith(lowHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    vtQueriedHashes.Add(lowHash);
+                    return JsonResponse(HttpStatusCode.OK, MakeFileReportJson(0, 0, 70, 0));
+                }
+
+                return JsonResponse(HttpStatusCode.NotFound, "{}");
+            });
+
+            var secHandler = new MockHttpHandler((req, _) =>
+            {
+                string url = req.RequestUri!.ToString();
+                if (url.Contains(highHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    circlQueriedHashes.Add(highHash);
+                    return JsonResponse(HttpStatusCode.OK, """{"FileName":"fake.exe","hashlookup:trust":99}""");
+                }
+
+                if (url.Contains(flaggedHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    circlQueriedHashes.Add(flaggedHash);
+                    return JsonResponse(HttpStatusCode.OK, """{"KnownMalicious":["malshare"]}""");
+                }
+
+                if (url.Contains(fallbackHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    circlQueriedHashes.Add(fallbackHash);
+                    return JsonResponse(HttpStatusCode.OK, """{"KnownMalicious":["circl-feed"]}""");
+                }
+
+                if (url.Contains(lowHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    circlQueriedHashes.Add(lowHash);
+                    return JsonResponse(HttpStatusCode.NotFound, "{}");
+                }
+
+                return JsonResponse(HttpStatusCode.NotFound, "{}");
+            });
+
+            using var vtClient = new VirusTotalClient(limiter, logger, new HttpClient(vtHandler));
+            using var secService = new SecondaryHashLookupService(history, logger, new HttpClient(secHandler), TimeSpan.Zero);
+            using var engine = new ScanEngine(settingsStore, history, limiter, vtClient, logger, secondaryLookup: secService);
+            engine.Start();
+
+            async Task<ScanRecord> ScanAndWaitAsync(string filePath, string expectedHash)
+            {
+                var done = new TaskCompletionSource<ScanRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Handler(ScanRecord r)
+                {
+                    if (string.Equals(r.Sha256, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        done.TrySetResult(r);
+                    }
+                }
+
+                engine.ScanCompleted += Handler;
+                try
+                {
+                    engine.EnqueueFile(filePath, manual: true);
+                    return await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                finally
+                {
+                    engine.ScanCompleted -= Handler;
+                }
+            }
+
+            // 1. AlwaysUseVirusTotalForHighRisk=true sends High Risk directly to VT (skips CIRCL)
+            ScanRecord rHigh = await ScanAndWaitAsync(highRiskExe, highHash);
+            Assert(!circlQueriedHashes.Contains(highHash), "High Risk file must bypass CIRCL when AlwaysUseVirusTotalForHighRisk=true.");
+            Assert(vtQueriedHashes.Contains(highHash) && rHigh.Verdict == ScanVerdict.Unsafe && rHigh.SourceService == "VirusTotal",
+                "High Risk file must be verified directly by VirusTotal.");
+
+            // 2. Medium risk flagged malicious by CIRCL escalates to VT and uses authoritative VT result
+            ScanRecord rFlagged = await ScanAndWaitAsync(flaggedArchive, flaggedHash);
+            Assert(circlQueriedHashes.Contains(flaggedHash) && vtQueriedHashes.Contains(flaggedHash),
+                "Secondary malicious hit must escalate to VirusTotal.");
+            Assert(rFlagged.Verdict == ScanVerdict.Unsafe && rFlagged.SourceService == "VirusTotal" && rFlagged.MaliciousCount == 5,
+                $"Expected authoritative VT Unsafe (5), got {rFlagged.Verdict} ({rFlagged.SourceService}, {rFlagged.MaliciousCount}).");
+
+            // 3. Secondary malicious hit falls back to secondary alert if VT returns NotFound (no upload)
+            ScanRecord rFallback = await ScanAndWaitAsync(flaggedFallbackArchive, fallbackHash);
+            Assert(circlQueriedHashes.Contains(fallbackHash) && vtQueriedHashes.Contains(fallbackHash),
+                $"Fallback test must query both CIRCL and VT (circl={circlQueriedHashes.Contains(fallbackHash)}, vt={vtQueriedHashes.Contains(fallbackHash)}, risk={rFallback.RiskCategory}, reason={rFallback.RiskReason}, src={rFallback.SourceService}, verdict={rFallback.Verdict}).");
+            Assert(rFallback.Verdict == ScanVerdict.Unsafe && rFallback.SourceService == SecondaryHashLookupService.CirclServiceName,
+                $"Expected fallback Unsafe from CIRCL, got {rFallback.Verdict} from {rFallback.SourceService}.");
+
+            // 4. SecondaryLookupsLowerRiskOnly=true skips VT on secondary miss for Trusted/Low risk without caching clean
+            settings.SecondaryLookupsLowerRiskOnly = true;
+            engine.ApplySettings(settings);
+            ScanRecord rLow = await ScanAndWaitAsync(lowRiskAsset, lowHash);
+            Assert(circlQueriedHashes.Contains(lowHash) && !vtQueriedHashes.Contains(lowHash),
+                "Lower-risk-only must skip VT on secondary miss for Low/Trusted files.");
+            Assert(rLow.Verdict == ScanVerdict.Clean && rLow.SourceService == "Secondary Policy",
+                $"Expected Clean via Secondary Policy, got {rLow.Verdict} ({rLow.SourceService}).");
+            Assert(!history.TryGetCachedHash(lowHash, out _),
+                "Skipped VT secondary miss must not poison the hash cache.");
+            Assert(DetectionClassifier.FormatDetailsColumn(rLow).Contains("VT skipped", StringComparison.OrdinalIgnoreCase),
+                $"Expected Details column to note VT skipped, got '{DetectionClassifier.FormatDetailsColumn(rLow)}'.");
         }
         finally
         {

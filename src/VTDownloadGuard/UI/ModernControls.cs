@@ -511,7 +511,7 @@ public sealed class ModernThresholdSlider : Control
 {
     public const int MinThreshold = 1;
     public const int MaxThreshold = 10;
-    public const int RecommendedThreshold = 2;
+    public const int RecommendedThreshold = 3;
 
     private ThemePalette _palette = ThemePalette.Dark;
     private int _value = RecommendedThreshold;
@@ -556,8 +556,8 @@ public sealed class ModernThresholdSlider : Control
         return Math.Clamp(value, MinThreshold, MaxThreshold) switch
         {
             1 => dark ? Color.FromArgb(129, 140, 248) : Color.FromArgb(79, 70, 229),
-            2 => dark ? Color.FromArgb(34, 197, 94) : Color.FromArgb(22, 163, 74),
-            3 => dark ? Color.FromArgb(20, 184, 166) : Color.FromArgb(13, 148, 136),
+            2 => dark ? Color.FromArgb(20, 184, 166) : Color.FromArgb(13, 148, 136),
+            3 => dark ? Color.FromArgb(34, 197, 94) : Color.FromArgb(22, 163, 74),
             4 or 5 => dark ? Color.FromArgb(245, 158, 11) : Color.FromArgb(217, 119, 6),
             6 or 7 => dark ? Color.FromArgb(249, 115, 22) : Color.FromArgb(234, 88, 12),
             _ => dark ? Color.FromArgb(239, 68, 68) : Color.FromArgb(220, 38, 38)
@@ -573,11 +573,11 @@ public sealed class ModernThresholdSlider : Control
                 "1+ vendor (Very strict)",
                 "Very strict. Theoretically the safest option, but realistically causes frequent false detections on indie games, mods, and fresh software updates without any real security benefit."),
             2 => (
-                "2+ vendors (Recommended)",
-                "Recommended default. Filters out most single-engine false alarms while still alerting you promptly on real threats."),
+                "2+ vendors (Strict)",
+                "Strict. Catches low-consensus detections quickly, though unsigned indie utilities, mods, and freshly compiled updates can still trigger occasional false alarms."),
             3 => (
-                "3+ vendors (Balanced)",
-                "Balanced. Reduces occasional false positives on unsigned utilities and mods, with a slight chance of missing brand-new threats."),
+                "3+ vendors (Recommended)",
+                "Recommended default. Filters out most 1-2 engine false positives on indie tools and mods while still alerting you promptly on real threats."),
             4 => (
                 "4+ vendors (Moderate)",
                 "Moderate. Fewer alerts from aggressive heuristic engines, though newer malware detected by only a few vendors will be logged as Low Risk instead of Unsafe."),
@@ -982,6 +982,59 @@ public sealed class RecommendedStarIndicator : Control
         using var strokePen = new Pen(strokeColor, 1f);
         g.FillPath(fillBrush, path);
         g.DrawPath(strokePen, path);
+    }
+}
+
+public sealed class WarningTriangleIndicator : Control
+{
+    private ThemePalette _palette = ThemePalette.Dark;
+
+    public WarningTriangleIndicator()
+    {
+        DoubleBuffered = true;
+        Size = new Size(18, 18);
+        Margin = new Padding(4, 3, 2, 0);
+        Cursor = Cursors.Help;
+        TabStop = false;
+    }
+
+    public void ApplyTheme(ThemePalette palette)
+    {
+        _palette = palette;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        Color bg = Parent?.BackColor is { A: 255 } opaqueBg ? opaqueBg : _palette.CardBg;
+        g.Clear(bg);
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float w = Width - 2f;
+        float h = Height - 2f;
+
+        var top = new PointF(Width / 2f, 1.5f);
+        var right = new PointF(w + 0.5f, h);
+        var left = new PointF(1.5f, h);
+
+        using var path = new GraphicsPath();
+        path.AddPolygon([top, right, left]);
+
+        using var fillBrush = new SolidBrush(_palette.DangerRed);
+        using var joinPen = new Pen(_palette.DangerRed, 2.2f) { LineJoin = LineJoin.Round };
+        g.DrawPath(joinPen, path);
+        g.FillPath(fillBrush, path);
+
+        using var barPen = new Pen(Color.White, 2.0f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+        float cx = Width / 2f;
+        g.DrawLine(barPen, cx, 6.2f, cx, 10.6f);
+        using var dotBrush = new SolidBrush(Color.White);
+        g.FillEllipse(dotBrush, cx - 1.15f, 12.2f, 2.3f, 2.3f);
     }
 }
 

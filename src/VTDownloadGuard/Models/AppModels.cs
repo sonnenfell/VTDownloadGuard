@@ -177,12 +177,21 @@ public sealed record DailyUsageSnapshot(
 
 public sealed class DetectionIgnoreSettings
 {
-    public bool IgnorePua { get; set; }
+    public bool IgnorePua { get; set; } = true;
     public bool IgnoreAdware { get; set; }
     public bool IgnoreRiskware { get; set; }
-    public bool IgnoreNotAVirus { get; set; }
+    public bool IgnoreNotAVirus { get; set; } = true;
     public bool IgnoreHackTool { get; set; }
     public bool IgnoreGrayware { get; set; }
+
+    public bool MatchesDefaults() =>
+        IgnorePua && !IgnoreAdware && !IgnoreRiskware && IgnoreNotAVirus && !IgnoreHackTool && !IgnoreGrayware;
+
+    public static DetectionIgnoreSettings CreateNone() => new()
+    {
+        IgnorePua = false,
+        IgnoreNotAVirus = false
+    };
 
     public bool AnyEnabled =>
         IgnorePua || IgnoreAdware || IgnoreRiskware || IgnoreNotAVirus || IgnoreHackTool || IgnoreGrayware;
@@ -284,13 +293,14 @@ public sealed class AppSettings
     public FileFilterMode FilterMode { get; set; } = FileFilterMode.ExecutablesScriptsAndArchives;
     public List<string> UploadExtensions { get; set; } = [.. DefaultUploadExtensions];
     public List<string> ArchiveExtensions { get; set; } = [.. DefaultArchiveExtensions];
-    public int MaliciousThreshold { get; set; } = 2;
+    public int MaliciousThreshold { get; set; } = 3;
     public DetectionIgnoreSettings DetectionIgnore { get; set; } = new();
     public int MaxRequestsPerMinute { get; set; } = 4;
     public int MaxUploadSizeMb { get; set; } = 32;
     public int MaxHashSizeMb { get; set; } = 2048;
     public bool StartWithWindows { get; set; } = true;
 
+    public bool AlwaysUseVirusTotalForHighRisk { get; set; } = true;
     public bool SecondaryLookupsLowerRiskOnly { get; set; } = false;
     public bool EnableCirclHashlookup { get; set; } = true;
     public bool EnableMetaDefender { get; set; } = false;
@@ -450,12 +460,13 @@ public sealed class AppSettings
             FilterMode = FileFilterMode.ExecutablesScriptsAndArchives,
             UploadExtensions = [.. DefaultUploadExtensions],
             ArchiveExtensions = [.. DefaultArchiveExtensions],
-            MaliciousThreshold = 2,
+            MaliciousThreshold = 3,
             DetectionIgnore = new DetectionIgnoreSettings(),
             MaxRequestsPerMinute = 4,
             MaxUploadSizeMb = 32,
             MaxHashSizeMb = 2048,
             StartWithWindows = true,
+            AlwaysUseVirusTotalForHighRisk = true,
             SecondaryLookupsLowerRiskOnly = false,
             EnableCirclHashlookup = true,
             EnableMetaDefender = false,
@@ -487,6 +498,7 @@ public sealed class AppSettings
             MaxUploadSizeMb = MaxUploadSizeMb,
             MaxHashSizeMb = MaxHashSizeMb,
             StartWithWindows = StartWithWindows,
+            AlwaysUseVirusTotalForHighRisk = AlwaysUseVirusTotalForHighRisk,
             SecondaryLookupsLowerRiskOnly = SecondaryLookupsLowerRiskOnly,
             EnableCirclHashlookup = EnableCirclHashlookup,
             EnableMetaDefender = EnableMetaDefender,
@@ -521,6 +533,7 @@ public sealed class AppSettings
         MaxUploadSizeMb = defaults.MaxUploadSizeMb;
         MaxHashSizeMb = defaults.MaxHashSizeMb;
 
+        AlwaysUseVirusTotalForHighRisk = defaults.AlwaysUseVirusTotalForHighRisk;
         SecondaryLookupsLowerRiskOnly = defaults.SecondaryLookupsLowerRiskOnly;
         EnableCirclHashlookup = defaults.EnableCirclHashlookup;
         EnableMetaDefender = defaults.EnableMetaDefender;

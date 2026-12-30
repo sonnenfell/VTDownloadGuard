@@ -55,7 +55,16 @@ public sealed class OnboardingDialog : Form
     private readonly ModernButton _testVtKeyBtn;
     private readonly Label _vtStatusLabel;
     private readonly CheckBox _enableCirclCheck;
+    private readonly CheckBox _alwaysVtHighRiskCheck;
     private readonly CheckBox _lowerRiskOnlyCheck;
+    private readonly WarningTriangleIndicator _lowerRiskWarningIcon;
+    private readonly ToolTip _toolTip = new()
+    {
+        AutoPopDelay = 16000,
+        InitialDelay = 250,
+        ReshowDelay = 100,
+        ShowAlways = true
+    };
     private readonly CheckBox _enableMdCheck;
     private readonly TextBox _mdKeyBox;
     private readonly ModernButton _toggleMdKeyBtn;
@@ -162,7 +171,7 @@ public sealed class OnboardingDialog : Form
         _stepPanels[0] = BuildWelcomeStep();
         (_stepPanels[1], _dirsGrid, _addDirBtn, _removeDirBtn, _suggestedGamesPanel) = BuildDirectoriesStep();
         (_stepPanels[2], _vtKeyBox, _toggleVtKeyBtn, _testVtKeyBtn, _vtStatusLabel,
-            _enableCirclCheck, _lowerRiskOnlyCheck,
+            _enableCirclCheck, _alwaysVtHighRiskCheck, _lowerRiskOnlyCheck, _lowerRiskWarningIcon,
             _enableMdCheck, _mdKeyBox, _toggleMdKeyBtn, _testMdKeyBtn, _mdStatusLabel,
             _enableMbCheck, _mbKeyBox, _toggleMbKeyBtn, _testMbKeyBtn, _mbStatusLabel) = BuildApiKeysStep();
         (_stepPanels[3], _summaryDirsLabel, _summaryVtLabel, _summarySecLabel, _startupCheckBox) = BuildFinishStep();
@@ -227,6 +236,7 @@ public sealed class OnboardingDialog : Form
             _bodyFont.Dispose();
             _smallFont.Dispose();
             _pillFont.Dispose();
+            _toolTip.Dispose();
             _iconBox.Image?.Dispose();
         }
 
@@ -478,7 +488,9 @@ public sealed class OnboardingDialog : Form
         ModernButton TestVtBtn,
         Label VtStatusLabel,
         CheckBox CirclCheck,
+        CheckBox AlwaysVtHighRiskCheck,
         CheckBox LowerRiskCheck,
+        WarningTriangleIndicator LowerRiskWarningIcon,
         CheckBox MdCheck,
         TextBox MdKeyBox,
         ModernButton ToggleMdBtn,
@@ -590,14 +602,44 @@ public sealed class OnboardingDialog : Form
             Checked = _workingSettings.EnableCirclHashlookup,
             Margin = new Padding(0, 0, 0, 4)
         };
+        var alwaysVtHighRiskCheck = new CheckBox
+        {
+            Text = "Always use VirusTotal for High Risk files",
+            AutoSize = true,
+            Checked = _workingSettings.AlwaysUseVirusTotalForHighRisk,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        _toolTip.SetToolTip(alwaysVtHighRiskCheck, DashboardForm.AlwaysVtHighRiskTooltip);
+
+        var lowerRiskRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 10)
+        };
         var lowerRiskCheck = new CheckBox
         {
             Text = "Only use secondary services for lower-risk files (Low Risk and Likely Safe)",
             AutoSize = true,
             Checked = _workingSettings.SecondaryLookupsLowerRiskOnly,
-            Margin = new Padding(0, 0, 0, 10)
+            Margin = new Padding(0, 2, 4, 0)
         };
-        secStack.Controls.AddRange([circlCheck, lowerRiskCheck]);
+        _toolTip.SetToolTip(lowerRiskCheck, DashboardForm.LowerRiskOnlyWarningTooltip);
+        var lowerRiskWarningIcon = new WarningTriangleIndicator
+        {
+            Visible = lowerRiskCheck.Checked,
+            Margin = new Padding(2, 2, 4, 0)
+        };
+        _toolTip.SetToolTip(lowerRiskWarningIcon, DashboardForm.LowerRiskOnlyWarningTooltip);
+        lowerRiskCheck.CheckedChanged += (_, _) =>
+        {
+            lowerRiskCheck.ForeColor = lowerRiskCheck.Checked ? _palette.DangerRed : _palette.TextPrimary;
+            lowerRiskWarningIcon.Visible = lowerRiskCheck.Checked;
+        };
+        lowerRiskRow.Controls.AddRange([lowerRiskCheck, lowerRiskWarningIcon]);
+        secStack.Controls.AddRange([circlCheck, alwaysVtHighRiskCheck, lowerRiskRow]);
 
         // MetaDefender
         var mdCheck = new CheckBox
@@ -675,7 +717,7 @@ public sealed class OnboardingDialog : Form
         scroll.Controls.Add(secCard);
 
         panel.Controls.Add(scroll);
-        return (panel, vtKeyBox, toggleVtBtn, testVtBtn, vtStatus, circlCheck, lowerRiskCheck,
+        return (panel, vtKeyBox, toggleVtBtn, testVtBtn, vtStatus, circlCheck, alwaysVtHighRiskCheck, lowerRiskCheck, lowerRiskWarningIcon,
             mdCheck, mdKeyBox, toggleMdBtn, testMdBtn, mdStatus, mbCheck, mbKeyBox, toggleMbBtn, testMbBtn, mbStatus);
     }
 
@@ -873,6 +915,7 @@ public sealed class OnboardingDialog : Form
     {
         SettingsStore.SetApiKey(_workingSettings, _vtKeyBox.Text);
         _workingSettings.EnableCirclHashlookup = _enableCirclCheck.Checked;
+        _workingSettings.AlwaysUseVirusTotalForHighRisk = _alwaysVtHighRiskCheck.Checked;
         _workingSettings.SecondaryLookupsLowerRiskOnly = _lowerRiskOnlyCheck.Checked;
         _workingSettings.EnableMetaDefender = _enableMdCheck.Checked;
         SettingsStore.SetMetaDefenderApiKey(_workingSettings, _mdKeyBox.Text);
@@ -1009,6 +1052,9 @@ public sealed class OnboardingDialog : Form
 
         ModernGridHelper.ConfigureGrid(_dirsGrid, palette);
         ApplyRecursiveTheme(_bodyHost, palette);
+        _lowerRiskWarningIcon.ApplyTheme(palette);
+        _lowerRiskOnlyCheck.ForeColor = _lowerRiskOnlyCheck.Checked ? palette.DangerRed : palette.TextPrimary;
+        _lowerRiskWarningIcon.Visible = _lowerRiskOnlyCheck.Checked;
         ThemePalette.ApplyWindowTheme(this, palette);
     }
 

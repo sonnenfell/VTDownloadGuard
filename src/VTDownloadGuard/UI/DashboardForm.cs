@@ -26,6 +26,10 @@ public sealed class DashboardForm : Form
     private const uint RdwUpdateNow = 0x0100;
     private const uint RdwFrame = 0x0400;
     private const string UnsavedChangesText = "Unsaved changes - click Save Settings to apply.";
+    internal const string AlwaysVtHighRiskTooltip =
+        "Always send Very High Risk and High Risk files (such as unsigned executables, scripts, installers, or files with invalid signatures) directly to VirusTotal instead of letting secondary hash databases mark them clean. Recommended to keep enabled for maximum protection.";
+    internal const string LowerRiskOnlyWarningTooltip =
+        "Warning: Enabling this practically treats all Low Risk and Likely Safe (no-risk) files as safe unless a secondary service actively flags them—skipping VirusTotal completely when there is no match. The default behavior already checks secondary services first to conserve VirusTotal quota while still verifying unknown files on VirusTotal. Keep this disabled unless you know exactly what you are doing.";
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -189,7 +193,11 @@ public sealed class DashboardForm : Form
     private readonly Label _maxUploadWarningLabel;
     private readonly Label _maxHashWarningLabel;
 
+    private readonly CheckBox _alwaysVtHighRiskCheckBox;
     private readonly CheckBox _secondaryLowerRiskOnlyCheckBox;
+    private readonly WarningTriangleIndicator _lowerRiskWarningIcon;
+    private bool _lowerRiskWarningVisible;
+    private readonly List<Label> _secondaryHintLabels = [];
     private readonly CheckBox _enableCirclCheckBox;
     private readonly CheckBox _enableMetaDefenderCheckBox;
     private readonly TextBox _metaDefenderKeyBox;
@@ -533,7 +541,9 @@ public sealed class DashboardForm : Form
             _rateLimitWarningLabel,
             _maxUploadWarningLabel,
             _maxHashWarningLabel,
+            _alwaysVtHighRiskCheckBox,
             _secondaryLowerRiskOnlyCheckBox,
+            _lowerRiskWarningIcon,
             _enableCirclCheckBox,
             _enableMetaDefenderCheckBox,
             _metaDefenderKeyBox,
@@ -1490,7 +1500,9 @@ public sealed class DashboardForm : Form
         Label RateLimitWarningLabel,
         Label MaxUploadWarningLabel,
         Label MaxHashWarningLabel,
+        CheckBox AlwaysVtHighRiskCheck,
         CheckBox LowerRiskOnlyCheck,
+        WarningTriangleIndicator LowerRiskWarningIcon,
         CheckBox EnableCirclCheck,
         CheckBox EnableMdCheck,
         TextBox MdKeyBox,
@@ -1847,7 +1859,7 @@ public sealed class DashboardForm : Form
         };
         thresholdContainer.Controls.Add(WrapWithRecommendedStar(
             thresholdSlider,
-            "2+ vendors",
+            "3+ vendors",
             () => thresholdSlider.Value == ModernThresholdSlider.RecommendedThreshold));
         thresholdContainer.Controls.Add(thresholdDescLabel);
         vtTable.Controls.Add(thresholdContainer, 0, vr++);
@@ -1875,8 +1887,8 @@ public sealed class DashboardForm : Form
         ignoreHeaderRow.Controls.AddRange([ignoreCategoriesToggleBtn, ignoreCategoriesSummaryLabel]);
         vtTable.Controls.Add(WrapWithRecommendedStar(
             ignoreHeaderRow,
-            "None ignored (all detections count)",
-            () => !AnyIgnoreCategoryChecked()), 0, vr++);
+            "PUA / PUP and Not-a-virus ignored",
+            CurrentIgnoreCategoriesMatchDefaults), 0, vr++);
 
         var ignoreCategoriesPanel = new SmoothPanel
         {
@@ -2005,20 +2017,85 @@ public sealed class DashboardForm : Form
         secTable.Controls.Add(secTitle, 0, sr++);
 
         AddSettingFieldHeader(secTable, ref sr, "Screening scope", addTopSpacing: false);
-        var lowerRiskOnlyCheck = new CheckBox
+        var alwaysVtHighRiskRow = new FlowLayoutPanel
         {
-            Text = "Only use secondary services for lower-risk files (Low Risk and Likely Safe)",
             AutoSize = true,
-            Margin = new Padding(0, 2, 0, 4)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 2, 0, 2)
         };
-        lowerRiskOnlyCheck.CheckedChanged += (_, _) =>
+        var alwaysVtHighRiskCheck = new CheckBox
+        {
+            Text = "Always use VirusTotal for High Risk files",
+            AutoSize = true,
+            Margin = new Padding(0, 2, 6, 0)
+        };
+        _settingsToolTip.SetToolTip(alwaysVtHighRiskCheck, AlwaysVtHighRiskTooltip);
+        alwaysVtHighRiskCheck.CheckedChanged += (_, _) =>
         {
             UpdateRecommendedStarIndicators();
             MarkSettingsDirty();
         };
+        var alwaysVtHintLbl = new Label
+        {
+            Text = "(?)",
+            AutoSize = true,
+            Font = _smallFont,
+            Margin = new Padding(0, 4, 0, 0),
+            Cursor = Cursors.Help,
+            Tag = "muted"
+        };
+        _settingsToolTip.SetToolTip(alwaysVtHintLbl, AlwaysVtHighRiskTooltip);
+        _secondaryHintLabels.Add(alwaysVtHintLbl);
+        alwaysVtHighRiskRow.Controls.AddRange([alwaysVtHighRiskCheck, alwaysVtHintLbl]);
         secTable.Controls.Add(WrapWithRecommendedStar(
-            lowerRiskOnlyCheck,
-            "Unchecked (all risk levels)",
+            alwaysVtHighRiskRow,
+            "Enabled (always check High Risk files on VirusTotal)",
+            () => alwaysVtHighRiskCheck.Checked), 0, sr++);
+
+        var lowerRiskRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 2, 0, 4)
+        };
+        var lowerRiskOnlyCheck = new CheckBox
+        {
+            Text = "Only use secondary services for lower-risk files (Low Risk and Likely Safe)",
+            AutoSize = true,
+            Margin = new Padding(0, 2, 4, 0)
+        };
+        _settingsToolTip.SetToolTip(lowerRiskOnlyCheck, LowerRiskOnlyWarningTooltip);
+        var lowerRiskWarningIcon = new WarningTriangleIndicator
+        {
+            Visible = false,
+            Margin = new Padding(2, 2, 4, 0)
+        };
+        _settingsToolTip.SetToolTip(lowerRiskWarningIcon, LowerRiskOnlyWarningTooltip);
+        var lowerRiskHintLbl = new Label
+        {
+            Text = "(?)",
+            AutoSize = true,
+            Font = _smallFont,
+            Margin = new Padding(0, 4, 0, 0),
+            Cursor = Cursors.Help,
+            Tag = "muted"
+        };
+        _settingsToolTip.SetToolTip(lowerRiskHintLbl, LowerRiskOnlyWarningTooltip);
+        _secondaryHintLabels.Add(lowerRiskHintLbl);
+        lowerRiskOnlyCheck.CheckedChanged += (_, _) =>
+        {
+            UpdateSecondaryScopeWarningVisuals();
+            UpdateRecommendedStarIndicators();
+            MarkSettingsDirty();
+        };
+        lowerRiskRow.Controls.AddRange([lowerRiskOnlyCheck, lowerRiskWarningIcon, lowerRiskHintLbl]);
+        secTable.Controls.Add(WrapWithRecommendedStar(
+            lowerRiskRow,
+            "Disabled (conserves VT quota safely by default)",
             () => !lowerRiskOnlyCheck.Checked), 0, sr++);
 
         AddSectionDivider(secTable, ref sr);
@@ -2172,7 +2249,7 @@ public sealed class DashboardForm : Form
             uploadExtBox, archiveExtBox, resetExtBtn, thresholdContainer, thresholdSlider, thresholdDescLabel,
             ignoreCategoriesToggleBtn, ignoreCategoriesSummaryLabel, ignoreCategoriesPanel,
             rateLimitNum, maxUploadNum, maxHashNum, rateLimitWarningLabel, maxUploadWarningLabel, maxHashWarningLabel,
-            lowerRiskOnlyCheck, enableCirclCheck, enableMdCheck, mdKeyBox, toggleMdBtn, testMdBtn, mdStatusLabel,
+            alwaysVtHighRiskCheck, lowerRiskOnlyCheck, lowerRiskWarningIcon, enableCirclCheck, enableMdCheck, mdKeyBox, toggleMdBtn, testMdBtn, mdStatusLabel,
             enableMbCheck, mbKeyBox, toggleMbBtn, testMbBtn, mbStatusLabel, saveBtn, resetDefaultsBtn, saveConfirmLabel);
     }
 
@@ -2408,6 +2485,13 @@ public sealed class DashboardForm : Form
             hintLbl.ForeColor = palette.TextMuted;
         }
 
+        foreach (Label hintLbl in _secondaryHintLabels)
+        {
+            hintLbl.ForeColor = palette.TextMuted;
+        }
+
+        _lowerRiskWarningIcon.ApplyTheme(palette);
+
         _settingsLegendLabel.ForeColor = palette.TextSecondary;
         _updateHelperLabel.ForeColor = palette.TextSecondary;
         _installedVersionLabel.ForeColor = palette.TextPrimary;
@@ -2429,6 +2513,7 @@ public sealed class DashboardForm : Form
 
         ApplyStandardControlThemeRecursive(_contentHost, palette);
         ThemePalette.ApplyWindowTheme(this, palette);
+        UpdateSecondaryScopeWarningVisuals();
 
         RefreshHeaderStatus();
         RefreshUpdateUiFromLatest();
@@ -3772,7 +3857,9 @@ public sealed class DashboardForm : Form
             _maxHashMbNumeric.Value = Math.Clamp(s.MaxHashSizeMb, (int)_maxHashMbNumeric.Minimum, (int)_maxHashMbNumeric.Maximum);
             UpdateVirusTotalLimitWarnings();
 
+            _alwaysVtHighRiskCheckBox.Checked = s.AlwaysUseVirusTotalForHighRisk;
             _secondaryLowerRiskOnlyCheckBox.Checked = s.SecondaryLookupsLowerRiskOnly;
+            UpdateSecondaryScopeWarningVisuals();
             _enableCirclCheckBox.Checked = s.EnableCirclHashlookup;
             _enableMetaDefenderCheckBox.Checked = s.EnableMetaDefender;
             _metaDefenderKeyBox.Text = SettingsStore.GetDecryptedMetaDefenderApiKey(s);
@@ -3871,6 +3958,7 @@ public sealed class DashboardForm : Form
         settings.MaxUploadSizeMb = (int)_maxUploadMbNumeric.Value;
         settings.MaxHashSizeMb = (int)_maxHashMbNumeric.Value;
 
+        settings.AlwaysUseVirusTotalForHighRisk = _alwaysVtHighRiskCheckBox.Checked;
         settings.SecondaryLookupsLowerRiskOnly = _secondaryLowerRiskOnlyCheckBox.Checked;
         settings.EnableCirclHashlookup = _enableCirclCheckBox.Checked;
         settings.EnableMetaDefender = _enableMetaDefenderCheckBox.Checked;
@@ -3990,11 +4078,36 @@ public sealed class DashboardForm : Form
         }
     }
 
+    private bool CurrentIgnoreCategoriesMatchDefaults() =>
+        IsIgnoreCategoryChecked(DetectionIgnoreCategory.Pua)
+        && !IsIgnoreCategoryChecked(DetectionIgnoreCategory.Adware)
+        && !IsIgnoreCategoryChecked(DetectionIgnoreCategory.Riskware)
+        && IsIgnoreCategoryChecked(DetectionIgnoreCategory.NotAVirus)
+        && !IsIgnoreCategoryChecked(DetectionIgnoreCategory.HackTool)
+        && !IsIgnoreCategoryChecked(DetectionIgnoreCategory.Grayware);
+
+    private void UpdateSecondaryScopeWarningVisuals()
+    {
+        bool enabled = _secondaryLowerRiskOnlyCheckBox.Checked;
+        _lowerRiskWarningVisible = enabled;
+        _secondaryLowerRiskOnlyCheckBox.ForeColor = enabled ? _palette.DangerRed : _palette.TextPrimary;
+        _lowerRiskWarningIcon.Visible = enabled;
+    }
+
+    public void SetLowerRiskOnlyForTest(bool enabled)
+    {
+        _secondaryLowerRiskOnlyCheckBox.Checked = enabled;
+    }
+
+    public (bool Checked, bool WarningVisible, bool IsRed) GetLowerRiskOnlyWarningStateForTest() =>
+        (_secondaryLowerRiskOnlyCheckBox.Checked,
+         _lowerRiskWarningVisible,
+         _secondaryLowerRiskOnlyCheckBox.ForeColor == _palette.DangerRed);
+
+    public string GetIgnoreCategoriesSummaryForTest() => _ignoreCategoriesSummaryLabel.Text;
+
     private bool IsIgnoreCategoryChecked(DetectionIgnoreCategory category) =>
         _ignoreCategoryCheckBoxes.TryGetValue(category, out CheckBox? chk) && chk.Checked;
-
-    private bool AnyIgnoreCategoryChecked() =>
-        _ignoreCategoryCheckBoxes.Values.Any(c => c.Checked);
 
     private void UpdateIgnoreCategoriesSummary()
     {

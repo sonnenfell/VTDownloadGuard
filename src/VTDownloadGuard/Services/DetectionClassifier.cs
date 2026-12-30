@@ -494,7 +494,11 @@ public static partial class DetectionClassifier
         }
         else if (record.Verdict == ScanVerdict.Clean)
         {
-            if (record.SourceService.Contains("CIRCL", StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(record.SourceService, "Secondary Policy", StringComparison.OrdinalIgnoreCase))
+            {
+                parts.Add("Not flagged by secondary services (VT skipped)");
+            }
+            else if (record.SourceService.Contains("CIRCL", StringComparison.OrdinalIgnoreCase)
                 && record.Summary.Contains("NSRL", StringComparison.OrdinalIgnoreCase))
             {
                 string cleaned = StripCachedSuffix(record.Summary.Trim());
